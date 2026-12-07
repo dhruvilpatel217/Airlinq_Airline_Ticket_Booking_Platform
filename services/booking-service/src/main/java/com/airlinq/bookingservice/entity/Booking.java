@@ -100,6 +100,12 @@ public class Booking {
     @Column(length = 64)
     private String paymentId;
 
+    /**
+     * When payment-service accepted the refund request for a cancelled, paid booking. NULL while
+     * refundRequired and still owed: the maintenance job keeps asking until this is set.
+     */
+    private Instant refundRequestedAt;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "seat_sync_action", nullable = false, length = 10)
     private SeatSyncAction seatSyncAction = SeatSyncAction.NONE;

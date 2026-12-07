@@ -48,6 +48,13 @@ spring:
               predicates:
                 - Path=/api/bookings/**
 
+            # /api/payments/webhook is public at the gateway (JWT filter skips it) and verified
+            # by HMAC signature inside payment-service. /internal/payments/** is NOT routed.
+            - id: payment-service
+              uri: lb://payment-service
+              predicates:
+                - Path=/api/payments/**
+
 eureka:
   client:
     service-url:

@@ -6,6 +6,7 @@ import com.airlinq.bookingservice.enums.BookingStatus;
 import com.airlinq.bookingservice.enums.SeatSyncAction;
 import com.airlinq.bookingservice.repository.BookingRepository;
 import com.airlinq.bookingservice.service.BookingStateStore;
+import com.airlinq.bookingservice.service.RefundRequester;
 import com.airlinq.bookingservice.service.SeatSync;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,14 +37,16 @@ public class BookingMaintenanceJobs implements SchedulingConfigurer {
     private final BookingRepository repository;
     private final BookingStateStore stateStore;
     private final SeatSync seatSync;
+    private final RefundRequester refundRequester;
     private final BookingProperties properties;
     private final Clock clock;
 
     public BookingMaintenanceJobs(BookingRepository repository, BookingStateStore stateStore, SeatSync seatSync,
-                                  BookingProperties properties, Clock clock) {
+                                  RefundRequester refundRequester, BookingProperties properties, Clock clock) {
         this.repository = repository;
         this.stateStore = stateStore;
         this.seatSync = seatSync;
+        this.refundRequester = refundRequester;
         this.properties = properties;
         this.clock = clock;
     }
@@ -58,8 +61,10 @@ public class BookingMaintenanceJobs implements SchedulingConfigurer {
             int expired = expireOverdue();
             int abandoned = failStaleInitiated();
             int synced = retrySeatSync();
-            if (expired + abandoned + synced > 0) {
-                log.info("Booking jobs: expired={}, abandoned={}, seatSyncRetried={}", expired, abandoned, synced);
+            int refunds = requestPendingRefunds();
+            if (expired + abandoned + synced + refunds > 0) {
+                log.info("Booking jobs: expired={}, abandoned={}, seatSyncRetried={}, refundsRequested={}",
+                        expired, abandoned, synced, refunds);
             }
         } catch (RuntimeException failure) {
             log.error("Booking maintenance run failed; will retry next tick", failure);
@@ -94,6 +99,14 @@ public class BookingMaintenanceJobs implements SchedulingConfigurer {
         int count = 0;
         for (Booking booking : repository.findBySeatSyncActionNot(SeatSyncAction.NONE, page())) {
             if (seatSync.execute(booking.getId(), booking.getBookingRef(), booking.getSeatSyncAction())) count++;
+        }
+        return count;
+    }
+
+    public int requestPendingRefunds() {
+        int count = 0;
+        for (Booking booking : repository.findByRefundRequiredTrueAndRefundRequestedAtIsNullAndPaymentIdIsNotNull(page())) {
+            if (refundRequester.request(booking.getId(), booking.getBookingRef(), booking.getPaymentId())) count++;
         }
         return count;
     }

@@ -254,6 +254,7 @@ amount ≠ booking total                 → 409 AMOUNT_MISMATCH (refund)
 | `expireOverdue` | `PAYMENT_PENDING` with `expires_at <= now` | → `EXPIRED` (+ `RELEASE` intent), release seats |
 | `failStaleInitiated` | `INITIATED` older than 2 min (creator crashed) | → `FAILED ABANDONED` (+ `RELEASE`), release seats |
 | `retrySeatSync` | `seat_sync_action != NONE` | Re-execute release/cancel, clear flag on success |
+| `requestPendingRefunds` | `refund_required AND refund_requested_at IS NULL AND payment_id IS NOT NULL` | Ask payment-service to refund a cancelled paid booking (idempotent there), then set `refund_requested_at` |
 
 Safe on N instances without a distributed lock: transitions are conditional (one instance wins each), and seat-service calls are idempotent. Uses indexes `(status, expires_at)` and `(seat_sync_action)`.
 
@@ -432,7 +433,7 @@ Feign timeouts are 2 s connect / 3 s read per dependency: a slow dependency fail
 ./mvnw -pl services/booking-service test
 ```
 
-**17 tests, 0 failures**, stable over repeated runs.
+**18 tests, 0 failures**, stable over repeated runs (includes `refundRequestFailingDuringCancelIsRetriedByTheJob`).
 
 | Test | Proves |
 |---|---|
@@ -473,7 +474,7 @@ Feign timeouts are 2 s connect / 3 s read per dependency: a slow dependency fail
 
 | Limitation | Next step |
 |---|---|
-| Refunds are only flagged | payment-service issues refunds for `refundRequired` bookings / 409 responses |
+| Refunds | Done with payment-service: 409 responses are refunded by payment-service itself; cancelled paid bookings are pushed via `POST /internal/payments/refunds` (`RefundRequester` + retry job) |
 | `/internal/**` trusts the network | mTLS or signed service tokens |
 | No notification on confirm/cancel | Publish `BookingConfirmed` / `BookingCancelled` (Kafka, optional roadmap step) |
 | Cancellation refund is all-or-nothing | Fare rules (refundable / change fee) from pricing |

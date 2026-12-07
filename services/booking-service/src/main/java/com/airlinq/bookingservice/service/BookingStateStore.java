@@ -59,6 +59,10 @@ public class BookingStateStore {
         run(() -> repository.setSeatSyncAndRequireRefund(id, action, clock.instant()));
     }
 
+    public void markRefundRequested(Long id) {
+        run(() -> repository.markRefundRequested(id, clock.instant()));
+    }
+
     public void clearSeatSync(Long id, SeatSyncAction executed) {
         run(() -> repository.clearSeatSync(id, executed, SeatSyncAction.NONE, clock.instant()));
     }

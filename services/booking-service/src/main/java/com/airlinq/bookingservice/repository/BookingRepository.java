@@ -41,6 +41,16 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
 
     List<Booking> findBySeatSyncActionNot(SeatSyncAction action, Pageable pageable);
 
+    /** Paid bookings that owe a refund which payment-service has not accepted yet. */
+    List<Booking> findByRefundRequiredTrueAndRefundRequestedAtIsNullAndPaymentIdIsNotNull(Pageable pageable);
+
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Query("""
+            UPDATE Booking b SET b.refundRequestedAt = :now, b.updatedAt = :now, b.version = b.version + 1
+             WHERE b.id = :id AND b.refundRequestedAt IS NULL
+            """)
+    int markRefundRequested(@Param("id") Long id, @Param("now") Instant now);
+
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("""
             UPDATE Booking b SET b.status = :to, b.expiresAt = :expiresAt, b.updatedAt = :now, b.version = b.version + 1

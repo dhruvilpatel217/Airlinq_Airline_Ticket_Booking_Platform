@@ -1,6 +1,7 @@
 package com.airlinq.bookingservice;
 
 import com.airlinq.bookingservice.client.FlightClient;
+import com.airlinq.bookingservice.client.PaymentClient;
 import com.airlinq.bookingservice.client.PricingClient;
 import com.airlinq.bookingservice.client.SeatClient;
 import com.airlinq.bookingservice.client.dto.FlightInstanceResponse;
@@ -75,6 +76,7 @@ class BookingSagaTest {
     @MockitoBean PricingClient pricingClient;
     @MockitoBean FlightClient flightClient;
     @MockitoBean SeatClient seatClient;
+    @MockitoBean PaymentClient paymentClient;
     @MockitoBean CurrentUser currentUser;
 
     @Autowired BookingService bookingService;
@@ -287,7 +289,25 @@ class BookingSagaTest {
         assertEquals(BookingStatus.CANCELLED, cancelled.status());
         assertTrue(cancelled.refundRequired());
         verify(seatClient).cancel(argThat(cancel -> cancel.holdRef().equals(ref)));
+        verify(paymentClient).requestRefund(argThat(refund -> refund.bookingRef().equals(ref) && refund.paymentRef().equals("pay_1")));
+        assertNotNull(repository.findWithPassengersByBookingRef(ref).orElseThrow().getRefundRequestedAt());
         assertEquals(BookingStatus.CANCELLED, bookingService.cancel(ref).status()); // idempotent
+        verify(paymentClient, times(1)).requestRefund(any());
+    }
+
+    @Test
+    void refundRequestFailingDuringCancelIsRetriedByTheJob() {
+        String ref = bookingService.create(key(), request()).booking().bookingRef();
+        confirmationService.confirm(ref, payment("pay_9", TOTAL));
+        doThrow(new RuntimeException("payment-service down")).doNothing().when(paymentClient).requestRefund(any());
+
+        bookingService.cancel(ref);
+        assertNull(repository.findWithPassengersByBookingRef(ref).orElseThrow().getRefundRequestedAt(), "refund still owed");
+
+        assertTrue(jobs.requestPendingRefunds() >= 1);
+
+        assertNotNull(repository.findWithPassengersByBookingRef(ref).orElseThrow().getRefundRequestedAt());
+        verify(paymentClient, times(2)).requestRefund(argThat(refund -> refund.paymentRef().equals("pay_9")));
     }
 
     @Test

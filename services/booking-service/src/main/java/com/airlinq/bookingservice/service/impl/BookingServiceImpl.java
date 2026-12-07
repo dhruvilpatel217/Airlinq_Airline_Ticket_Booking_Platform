@@ -27,6 +27,7 @@ import com.airlinq.bookingservice.service.BookingRefGenerator;
 import com.airlinq.bookingservice.service.BookingService;
 import com.airlinq.bookingservice.service.BookingStateStore;
 import com.airlinq.bookingservice.service.PassengerRules;
+import com.airlinq.bookingservice.service.RefundRequester;
 import com.airlinq.bookingservice.service.RequestFingerprint;
 import com.airlinq.bookingservice.service.SeatSync;
 import com.airlinq.bookingservice.util.CurrentUser;
@@ -75,6 +76,7 @@ public class BookingServiceImpl implements BookingService {
     private final BookingRepository repository;
     private final BookingStateStore stateStore;
     private final SeatSync seatSync;
+    private final RefundRequester refundRequester;
     private final PricingClient pricingClient;
     private final FlightClient flightClient;
     private final SeatClient seatClient;
@@ -84,12 +86,14 @@ public class BookingServiceImpl implements BookingService {
     private final Clock clock;
 
     public BookingServiceImpl(BookingRepository repository, BookingStateStore stateStore, SeatSync seatSync,
+                              RefundRequester refundRequester,
                               PricingClient pricingClient, FlightClient flightClient, SeatClient seatClient,
                               BookingRefGenerator refGenerator, BookingProperties properties,
                               CurrentUser currentUser, Clock clock) {
         this.repository = repository;
         this.stateStore = stateStore;
         this.seatSync = seatSync;
+        this.refundRequester = refundRequester;
         this.pricingClient = pricingClient;
         this.flightClient = flightClient;
         this.seatClient = seatClient;
@@ -204,6 +208,7 @@ public class BookingServiceImpl implements BookingService {
                     throw new IllegalStateException("BOOKING_CHANGED_CONCURRENTLY");
                 }
                 seatSync.execute(booking.getId(), booking.getBookingRef(), SeatSyncAction.CANCEL);
+                refundRequester.request(booking.getId(), booking.getBookingRef(), booking.getPaymentId());
             }
             default -> throw new IllegalStateException("BOOKING_NOT_CANCELLABLE");
         }

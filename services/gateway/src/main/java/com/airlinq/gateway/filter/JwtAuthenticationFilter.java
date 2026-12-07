@@ -36,7 +36,8 @@ public class JwtAuthenticationFilter implements GlobalFilter {
         /*
          * Public endpoints
          */
-        if (path.startsWith("/auth/")) {
+        // The Razorpay webhook carries no JWT; payment-service authenticates it by its HMAC signature.
+        if (path.startsWith("/auth/") || path.equals("/api/payments/webhook")) {
             return chain.filter(
                     removeUserHeaders(exchange)
             );

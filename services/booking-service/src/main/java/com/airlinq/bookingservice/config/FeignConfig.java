@@ -41,6 +41,7 @@ public class FeignConfig {
     private static String serviceOf(String methodKey) {
         if (methodKey.startsWith("SeatClient")) return "seat-service";
         if (methodKey.startsWith("PricingClient")) return "pricing-service";
+        if (methodKey.startsWith("PaymentClient")) return "payment-service";
         return "flight-service";
     }
 
