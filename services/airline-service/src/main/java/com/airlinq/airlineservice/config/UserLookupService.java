@@ -7,6 +7,8 @@ import com.airlinq.airlineservice.exception.ResourceNotFoundException;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import io.github.resilience4j.timelimiter.annotation.TimeLimiter;
 import org.springframework.stereotype.Service;
+import org.springframework.web.context.request.RequestAttributes;
+import org.springframework.web.context.request.RequestContextHolder;
 
 import java.util.concurrent.CompletableFuture;
 
@@ -19,10 +21,24 @@ public class UserLookupService {
         this.userClient = userClient;
     }
 
+    /**
+     * The TimeLimiter needs a CompletableFuture, so the Feign call runs on another thread.
+     * FeignRequestInterceptor reads the caller's X-User-* headers from RequestContextHolder,
+     * which is thread-bound: capture the request attributes here and re-bind them on the worker
+     * thread, otherwise user-service receives an anonymous call and answers 403.
+     */
     @CircuitBreaker(name = "userService", fallbackMethod = "fallbackUserLookup")
     @TimeLimiter(name = "userService")
     public CompletableFuture<UserResponse> getUserById(Long userId) {
-        return CompletableFuture.supplyAsync(() -> userClient.getUserById(userId));
+        RequestAttributes callerRequest = RequestContextHolder.getRequestAttributes();
+        return CompletableFuture.supplyAsync(() -> {
+            RequestContextHolder.setRequestAttributes(callerRequest);
+            try {
+                return userClient.getUserById(userId);
+            } finally {
+                RequestContextHolder.resetRequestAttributes();
+            }
+        });
     }
 
     public CompletableFuture<UserResponse> fallbackUserLookup(Long userId, Throwable throwable) {

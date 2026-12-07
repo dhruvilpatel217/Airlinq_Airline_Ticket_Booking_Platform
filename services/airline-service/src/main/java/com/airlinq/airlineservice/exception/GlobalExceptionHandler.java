@@ -107,6 +107,21 @@ public class GlobalExceptionHandler {
         );
     }
 
+    /** A dependency (user-service) is down or timed out: 503, not an unhandled 500/403. */
+    @ExceptionHandler(RemoteServiceException.class)
+    public ResponseEntity<ApiError> handleRemoteService(
+            RemoteServiceException exception,
+            HttpServletRequest request
+    ) {
+        return build(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                exception.getMessage(),
+                "A required service is unavailable. Please retry.",
+                request.getRequestURI(),
+                null
+        );
+    }
+
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ApiError> handleDataIntegrityViolation(
             DataIntegrityViolationException exception,

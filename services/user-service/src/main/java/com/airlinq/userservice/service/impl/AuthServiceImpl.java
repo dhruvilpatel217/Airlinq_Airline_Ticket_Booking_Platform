@@ -90,13 +90,17 @@ public class AuthServiceImpl implements AuthService {
     @Override
     public AuthResponse login(LoginRequest request) {
 
-        String email = request.getEmail().trim().toLowerCase();
+        // Email and username are both stored lower-case at signup.
+        String identifier = request.identifier().trim().toLowerCase();
 
-        // 1. Find user by email
-        User user = userRepository.findByEmail(email)
+        // 1. Find user by email (contains '@') or by username. Same error either way, so the
+        //    response never reveals which emails/usernames exist.
+        User user = (identifier.contains("@")
+                ? userRepository.findByEmail(identifier)
+                : userRepository.findByUsername(identifier))
                 .orElseThrow(() ->
                         new InvalidCredentialsException(
-                                "Invalid email or password"));
+                                "Invalid email/username or password"));
 
         // 2. Verify password
         if (!passwordEncoder.matches(
@@ -104,7 +108,7 @@ public class AuthServiceImpl implements AuthService {
                 user.getPassword())) {
 
             throw new InvalidCredentialsException(
-                    "Invalid email or password");
+                    "Invalid email/username or password");
         }
 
         // 3. Check if account is active

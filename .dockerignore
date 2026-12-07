@@ -1,0 +1,16 @@
+# Keep the build context small and secrets out of images.
+**/target/
+.git/
+.idea/
+.vscode/
+.postman/
+postman/
+scripts/
+.env
+*.env
+*.log
+hs_err_pid*
+replay_pid*
+ROADMAP.md
+HELP.md
+**/*.md

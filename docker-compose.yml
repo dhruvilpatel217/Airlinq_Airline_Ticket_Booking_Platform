@@ -1,0 +1,181 @@
+# AirLinq: the whole platform with one command.
+#
+#   cp .env.example .env      # then fill in the values
+#   docker compose up --build -d
+#   docker compose ps         # wait until everything is "healthy"
+#
+# Only the API gateway (8080) and the Eureka dashboard (8761) are published to the host. Every
+# other service, including the /internal/** APIs, is reachable only inside the compose network:
+# that private network is the trust boundary the internal APIs rely on.
+
+name: airlinq
+
+x-java-service: &java-service
+  build:
+    context: .
+    dockerfile: Dockerfile
+  restart: unless-stopped
+  mem_limit: 512m
+  depends_on:
+    mysql:
+      condition: service_healthy
+    eureka-server:
+      condition: service_healthy
+
+# Shared environment for every business service.
+x-common-env: &common-env
+  DB_HOST: mysql
+  DB_PORT: "3306"
+  DB_USERNAME: root
+  DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+  EUREKA_URL: http://eureka-server:8761/eureka
+  # Register with the container name (resolvable on the compose network), not 127.0.0.1.
+  EUREKA_INSTANCE_PREFERIPADDRESS: "false"
+
+# Healthy = Spring Boot actuator reports UP. Uses only bash (no curl in the runtime image).
+x-healthcheck: &healthcheck
+  interval: 10s
+  timeout: 5s
+  retries: 30
+  start_period: 40s
+
+services:
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+    command: ["--max-connections=400"]
+    volumes:
+      - mysql-data:/var/lib/mysql
+    ports:
+      - "3307:3306"   # 3307 on the host so it doesn't clash with a local MySQL on 3306
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  eureka-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args: { MODULE: eureka-server }
+    restart: unless-stopped
+    mem_limit: 384m
+    ports:
+      - "8761:8761"
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8761 && printf \"GET /actuator/health HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q UP <&3'"]
+
+  user-service:
+    <<: *java-service
+    build: { context: ., dockerfile: Dockerfile, args: { MODULE: user-service } }
+    environment:
+      <<: *common-env
+      EUREKA_INSTANCE_HOSTNAME: user-service
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in .env (at least 32 characters)}
+      JWT_EXPIRATION_MS: ${JWT_EXPIRATION_MS:-86400000}
+      # First SYSTEM_ADMIN for a fresh database (created once, never overwritten).
+      # Defaults: admin@airlinq.local / admin, password from E2E_ADMIN_PASSWORD if not set explicitly.
+      ADMIN_BOOTSTRAP_EMAIL: ${ADMIN_BOOTSTRAP_EMAIL:-admin@airlinq.local}
+      ADMIN_BOOTSTRAP_USERNAME: ${ADMIN_BOOTSTRAP_USERNAME:-admin}
+      ADMIN_BOOTSTRAP_PASSWORD: ${ADMIN_BOOTSTRAP_PASSWORD:-${E2E_ADMIN_PASSWORD:-}}
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/5001 && printf \"GET /actuator/health HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q UP <&3'"]
+
+  location-service:
+    <<: *java-service
+    build: { context: ., dockerfile: Dockerfile, args: { MODULE: location-service } }
+    environment:
+      <<: *common-env
+      EUREKA_INSTANCE_HOSTNAME: location-service
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/5004 && printf \"GET /actuator/health HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q UP <&3'"]
+
+  airline-service:
+    <<: *java-service
+    build: { context: ., dockerfile: Dockerfile, args: { MODULE: airline-service } }
+    environment:
+      <<: *common-env
+      EUREKA_INSTANCE_HOSTNAME: airline-service
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/5002 && printf \"GET /actuator/health HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q UP <&3'"]
+
+  flight-service:
+    <<: *java-service
+    build: { context: ., dockerfile: Dockerfile, args: { MODULE: flight-service } }
+    environment:
+      <<: *common-env
+      EUREKA_INSTANCE_HOSTNAME: flight-service
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/5005 && printf \"GET /actuator/health HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q UP <&3'"]
+
+  pricing-service:
+    <<: *java-service
+    build: { context: ., dockerfile: Dockerfile, args: { MODULE: pricing-service } }
+    environment:
+      <<: *common-env
+      EUREKA_INSTANCE_HOSTNAME: pricing-service
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/5006 && printf \"GET /actuator/health HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q UP <&3'"]
+
+  seat-service:
+    <<: *java-service
+    build: { context: ., dockerfile: Dockerfile, args: { MODULE: seat-service } }
+    environment:
+      <<: *common-env
+      EUREKA_INSTANCE_HOSTNAME: seat-service
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/5007 && printf \"GET /actuator/health HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q UP <&3'"]
+
+  booking-service:
+    <<: *java-service
+    build: { context: ., dockerfile: Dockerfile, args: { MODULE: booking-service } }
+    environment:
+      <<: *common-env
+      EUREKA_INSTANCE_HOSTNAME: booking-service
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/5003 && printf \"GET /actuator/health HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q UP <&3'"]
+
+  payment-service:
+    <<: *java-service
+    build: { context: ., dockerfile: Dockerfile, args: { MODULE: payment-service } }
+    environment:
+      <<: *common-env
+      EUREKA_INSTANCE_HOSTNAME: payment-service
+      PAYMENT_GATEWAY: ${PAYMENT_GATEWAY:-fake}
+      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID:-}
+      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET:-}
+      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET:-}
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/5010 && printf \"GET /actuator/health HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q UP <&3'"]
+
+  gateway:
+    <<: *java-service
+    build: { context: ., dockerfile: Dockerfile, args: { MODULE: gateway } }
+    ports:
+      - "8080:8080"
+    environment:
+      EUREKA_URL: http://eureka-server:8761/eureka
+      EUREKA_INSTANCE_PREFERIPADDRESS: "false"
+      EUREKA_INSTANCE_HOSTNAME: gateway
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in .env (at least 32 characters)}
+    depends_on:
+      eureka-server:
+        condition: service_healthy
+    healthcheck:
+      <<: *healthcheck
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080 && printf \"GET /actuator/health HTTP/1.0\\r\\n\\r\\n\" >&3 && grep -q UP <&3'"]
+
+volumes:
+  mysql-data:

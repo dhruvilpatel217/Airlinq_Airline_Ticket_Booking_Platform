@@ -113,7 +113,7 @@ public class FlightInstanceServiceImpl implements FlightInstanceService {
         int size = Math.min(Math.max(request.getSize(), 1), 100);
         int page = Math.max(request.getPage(), 0);
         Specification<FlightInstance> specification = Specification.where(
-                request.getStatus() == null ? FlightInstanceSpecification.notCancelled() : null)
+                request.getStatus() == null ? FlightInstanceSpecification.notCancelled() : FlightInstanceSpecification.none())
             .and(FlightInstanceSpecification.origin(request.getOriginAirportId()))
                 .and(FlightInstanceSpecification.destination(request.getDestinationAirportId()))
                 .and(FlightInstanceSpecification.airline(request.getAirlineId()))

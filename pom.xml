@@ -47,6 +47,17 @@
         <jjwt.version>0.12.6</jjwt.version>
     </properties>
 
+    <!-- Every service is packaged as an executable (fat) jar: needed for `java -jar` and Docker.
+         Spring Boot skips repackaging for this parent pom (packaging = pom). -->
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+        </plugins>
+    </build>
+
     <!-- Dependency versions -->
     <dependencyManagement>
         <dependencies>
