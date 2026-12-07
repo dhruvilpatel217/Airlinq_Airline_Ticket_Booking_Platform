@@ -1,0 +1,49 @@
+server:
+  port: 8080
+
+spring:
+  application:
+    name: gateway
+
+  cloud:
+    gateway:
+      server:
+        webflux:
+          routes:
+            - id: user-service
+              uri: lb://user-service
+              predicates:
+                - Path=/auth/**,/api/users/**
+
+            - id: location-service
+              uri: lb://location-service
+              predicates:
+                - Path=/api/cities/**,/api/airport/**
+
+            - id: airline-service
+              uri: lb://airline-service
+              predicates:
+                - Path=/api/airline/**,/api/aircraft/**
+
+            - id: flight-service
+              uri: lb://flight-ops-service
+              predicates:
+                - Path=/api/flight/**,/api/schedule/**,/api/flight-instance/**
+
+eureka:
+  client:
+    service-url:
+      defaultZone: ${EUREKA_URL:http://localhost:8761/eureka}
+  instance:
+    prefer-ip-address: true
+    ip-address: 127.0.0.1
+    non-secure-port: 8080
+
+jwt:
+  secret: ${JWT_SECRET_KEY}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
