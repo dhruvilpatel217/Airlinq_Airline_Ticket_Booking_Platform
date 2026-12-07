@@ -30,6 +30,18 @@ spring:
               predicates:
                 - Path=/api/flight/**,/api/schedule/**,/api/flight-instance/**
 
+            - id: pricing-service
+              uri: lb://pricing-service
+              predicates:
+                - Path=/api/fares/**,/api/pricing/**
+
+            # /internal/** (seat hold/confirm/release) is intentionally NOT routed:
+            # only booking-service may call it, inside the private network.
+            - id: seat-service
+              uri: lb://seat-service
+              predicates:
+                - Path=/api/seat-maps/**,/api/seat-instances/**
+
 eureka:
   client:
     service-url:

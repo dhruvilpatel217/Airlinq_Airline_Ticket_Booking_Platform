@@ -40,3 +40,6 @@ build/
 *.log
 hs_err_pid*
 replay_pid*
+
+### Personal planning notes (not pushed) ###
+ROADMAP.md

@@ -32,6 +32,8 @@
         <module>services/location-service</module>
         <module>services/airline-service</module>
         <module>services/flight-service</module>
+        <module>services/pricing-service</module>
+        <module>services/seat-service</module>
     </modules>
 
     <!-- Properties -->
