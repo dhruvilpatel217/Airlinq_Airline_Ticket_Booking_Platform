@@ -42,6 +42,12 @@ spring:
               predicates:
                 - Path=/api/seat-maps/**,/api/seat-instances/**
 
+            # /internal/bookings/** (payment confirmation) is intentionally NOT routed.
+            - id: booking-service
+              uri: lb://booking-service
+              predicates:
+                - Path=/api/bookings/**
+
 eureka:
   client:
     service-url:

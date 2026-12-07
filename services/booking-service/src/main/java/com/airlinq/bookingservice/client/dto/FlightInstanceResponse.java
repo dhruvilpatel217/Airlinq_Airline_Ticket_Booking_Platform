@@ -1,0 +1,20 @@
+package com.airlinq.bookingservice.client.dto;
+
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import lombok.Data;
+
+import java.time.Instant;
+
+@Data
+@JsonIgnoreProperties(ignoreUnknown = true)
+public class FlightInstanceResponse {
+    private Long id;
+    private String flightNumber;
+    private Long airlineId;
+    private Instant departureUtc;
+    private String status;
+
+    public boolean isSellable() {
+        return "SCHEDULED".equalsIgnoreCase(status) || "DELAYED".equalsIgnoreCase(status);
+    }
+}
