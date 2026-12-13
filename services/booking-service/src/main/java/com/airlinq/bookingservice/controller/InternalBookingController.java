@@ -7,7 +7,6 @@ import com.airlinq.bookingservice.service.BookingConfirmationService;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
-/** payment-service only; not routed by the gateway. */
 @RestController
 @RequestMapping("/internal/bookings")
 public class InternalBookingController {

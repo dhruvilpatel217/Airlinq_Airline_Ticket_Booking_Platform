@@ -15,7 +15,6 @@ public class FlightInstanceResponse {
     private Instant departureUtc;
     private String status;
 
-    /** Only these statuses can still be sold. */
     public boolean isSellable() {
         return "SCHEDULED".equalsIgnoreCase(status) || "DELAYED".equalsIgnoreCase(status);
     }

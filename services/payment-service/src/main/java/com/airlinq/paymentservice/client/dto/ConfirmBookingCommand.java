@@ -1,7 +1,18 @@
 package com.airlinq.paymentservice.client.dto;
 
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
 import java.math.BigDecimal;
 
-/** paymentId is OUR payment ref: stable across retries, so booking-service can dedupe confirms. */
-public record ConfirmBookingCommand(String paymentId, BigDecimal amount) {
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class ConfirmBookingCommand {
+
+    private String paymentId;
+    private BigDecimal amount;
 }

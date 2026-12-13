@@ -35,21 +35,19 @@ spring:
               predicates:
                 - Path=/api/fares/**,/api/pricing/**
 
-            # /internal/** (seat hold/confirm/release) is intentionally NOT routed:
-            # only booking-service may call it, inside the private network.
+            # /internal/** is not exposed
             - id: seat-service
               uri: lb://seat-service
               predicates:
                 - Path=/api/seat-maps/**,/api/seat-instances/**
 
-            # /internal/bookings/** (payment confirmation) is intentionally NOT routed.
+            # /internal/** is not exposed
             - id: booking-service
               uri: lb://booking-service
               predicates:
                 - Path=/api/bookings/**
 
-            # /api/payments/webhook is public at the gateway (JWT filter skips it) and verified
-            # by HMAC signature inside payment-service. /internal/payments/** is NOT routed.
+            # webhook is public, verified by signature in payment-service
             - id: payment-service
               uri: lb://payment-service
               predicates:

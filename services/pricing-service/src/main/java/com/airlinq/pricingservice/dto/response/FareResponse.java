@@ -28,11 +28,8 @@ public class FareResponse {
     private Instant saleStart;
     private Instant saleEnd;
     private FareStatus status;
-    /** Can a customer buy this fare right now? */
     private boolean bookable;
-    /** Send this back in PUT /api/fares/{id} (optimistic locking). */
     private Long version;
-    /** Indicative per-passenger price right now; null when not bookable. Only a quote is binding. */
     private PriceBreakdown currentPrice;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;

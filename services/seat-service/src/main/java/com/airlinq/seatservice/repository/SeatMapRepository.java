@@ -11,7 +11,6 @@ public interface SeatMapRepository extends JpaRepository<SeatMap, Long> {
 
     Optional<SeatMap> findByIdAndAirlineId(Long id, Long airlineId);
 
-    /** Loads the map and its seats in one query (no lazy loading outside a transaction). */
     @EntityGraph(attributePaths = "seats")
     Optional<SeatMap> findWithSeatsById(Long id);
 

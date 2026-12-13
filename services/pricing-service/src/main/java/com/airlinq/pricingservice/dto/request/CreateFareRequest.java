@@ -10,7 +10,6 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.time.Instant;
 
-/** The airline is never taken from the body: it is derived from the caller token. */
 @Data
 public class CreateFareRequest {
     @NotNull

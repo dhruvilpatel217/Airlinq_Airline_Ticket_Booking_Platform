@@ -1,7 +1,20 @@
 package com.airlinq.seatservice.dto.response;
 
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
 import java.time.Instant;
 import java.util.List;
 
-public record HoldResponse(String holdRef, Long flightInstanceId, List<SeatInstanceResponse> seats, Instant heldUntil) {
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class HoldResponse {
+    private String holdRef;
+    private Long flightInstanceId;
+    private List<SeatInstanceResponse> seats;
+    private Instant heldUntil;
 }

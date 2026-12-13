@@ -54,11 +54,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-/**
- * The booking saga against a REAL MySQL (conditional updates, unique keys, transactions),
- * with the three downstream services mocked so every failure mode can be forced.
- * Runs only when DB_PASSWORD is set.
- */
 @EnabledIfEnvironmentVariable(named = "DB_PASSWORD", matches = ".+")
 @SpringBootTest(properties = {
         "eureka.client.enabled=false",
@@ -73,17 +68,17 @@ class BookingSagaTest {
     private static final long FLIGHT = 500L;
     private static final BigDecimal TOTAL = new BigDecimal("9750.00");
 
-    @MockitoBean PricingClient pricingClient;
-    @MockitoBean FlightClient flightClient;
-    @MockitoBean SeatClient seatClient;
-    @MockitoBean PaymentClient paymentClient;
-    @MockitoBean CurrentUser currentUser;
+    @MockitoBean private PricingClient pricingClient;
+    @MockitoBean private FlightClient flightClient;
+    @MockitoBean private SeatClient seatClient;
+    @MockitoBean private PaymentClient paymentClient;
+    @MockitoBean private CurrentUser currentUser;
 
-    @Autowired BookingService bookingService;
-    @Autowired BookingConfirmationService confirmationService;
-    @Autowired BookingMaintenanceJobs jobs;
-    @Autowired BookingRepository repository;
-    @Autowired JdbcTemplate jdbc;
+    @Autowired private BookingService bookingService;
+    @Autowired private BookingConfirmationService confirmationService;
+    @Autowired private BookingMaintenanceJobs jobs;
+    @Autowired private BookingRepository repository;
+    @Autowired private JdbcTemplate jdbc;
 
     private String quoteId;
 
@@ -119,28 +114,26 @@ class BookingSagaTest {
                 new SeatInstanceResponse(102L, FLIGHT, "12B", "ECONOMY", "AVAILABLE")));
         when(seatClient.hold(any())).thenAnswer(call -> {
             SeatCommands.Hold hold = call.getArgument(0);
-            return new SeatCommands.HoldResult(hold.holdRef(), FLIGHT, Instant.now().plus(Duration.ofMinutes(10)));
+            return new SeatCommands.HoldResult(hold.getHoldRef(), FLIGHT, Instant.now().plus(Duration.ofMinutes(10)));
         });
         when(seatClient.confirm(any())).thenAnswer(call -> new SeatCommands.OperationResult(
-                call.<SeatCommands.Confirm>getArgument(0).holdRef(), "CONFIRM", 2));
+                call.<SeatCommands.Confirm>getArgument(0).getHoldRef(), "CONFIRM", 2));
         when(seatClient.release(any())).thenReturn(new SeatCommands.OperationResult("x", "RELEASE", 2));
         when(seatClient.cancel(any())).thenReturn(new SeatCommands.OperationResult("x", "CANCEL", 2));
     }
-
-    // ------------------------------------------------------------ create + idempotency
 
     @Test
     void createHoldsSeatsAndWaitsForPayment() {
         BookingService.CreateResult result = bookingService.create(key(), request());
 
-        assertTrue(result.created());
-        assertEquals(BookingStatus.PAYMENT_PENDING, result.booking().status());
-        assertEquals(TOTAL, result.booking().totalAmount());
-        assertNotNull(result.booking().expiresAt());
+        assertTrue(result.isCreated());
+        assertEquals(BookingStatus.PAYMENT_PENDING, result.getBooking().getStatus());
+        assertEquals(TOTAL, result.getBooking().getTotalAmount());
+        assertNotNull(result.getBooking().getExpiresAt());
         assertEquals(List.of(PassengerType.ADULT, PassengerType.CHILD),
-                result.booking().passengers().stream().map(p -> p.passengerType()).toList());
-        verify(seatClient).hold(argThat(hold -> hold.holdRef().equals(result.booking().bookingRef())
-                && hold.userId() == USER && hold.seatInstanceIds().equals(List.of(101L, 102L))));
+                result.getBooking().getPassengers().stream().map(p -> p.getPassengerType()).toList());
+        verify(seatClient).hold(argThat(hold -> hold.getHoldRef().equals(result.getBooking().getBookingRef())
+                && hold.getUserId() == USER && hold.getSeatInstanceIds().equals(List.of(101L, 102L))));
     }
 
     @Test
@@ -149,8 +142,8 @@ class BookingSagaTest {
         BookingService.CreateResult first = bookingService.create(key, request());
         BookingService.CreateResult retry = bookingService.create(key, request());
 
-        assertFalse(retry.created());
-        assertEquals(first.booking().bookingRef(), retry.booking().bookingRef());
+        assertFalse(retry.isCreated());
+        assertEquals(first.getBooking().getBookingRef(), retry.getBooking().getBookingRef());
         verify(seatClient, times(1)).hold(any());
     }
 
@@ -174,8 +167,8 @@ class BookingSagaTest {
         race(20, i -> {
             try {
                 BookingService.CreateResult result = bookingService.create(key, request());
-                refs.add(result.booking().bookingRef());
-                if (result.created()) created.incrementAndGet();
+                refs.add(result.getBooking().getBookingRef());
+                if (result.isCreated()) created.incrementAndGet();
             } catch (Throwable unexpected) {
                 errors.add(unexpected);
             }
@@ -187,8 +180,6 @@ class BookingSagaTest {
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM bookings WHERE idempotency_key = ?", Integer.class, key));
         verify(seatClient, times(1)).hold(any());
     }
-
-    // ------------------------------------------------------------ hold failures
 
     @Test
     void seatsTakenAtHoldTimeFailsBookingWithoutCompensation() {
@@ -206,8 +197,8 @@ class BookingSagaTest {
     @Test
     void seatServiceTimeoutCompensatesWithReleaseAndRetriesUntilItWorks() {
         doThrow(new RuntimeException("read timed out")).when(seatClient).hold(any());
-        doThrow(new RuntimeException("seat-service down"))                              // compensation fails...
-                .doReturn(new SeatCommands.OperationResult("x", "RELEASE", 2))           // ...job retry succeeds
+        doThrow(new RuntimeException("seat-service down"))
+                .doReturn(new SeatCommands.OperationResult("x", "RELEASE", 2))
                 .when(seatClient).release(any());
         String key = key();
 
@@ -219,17 +210,15 @@ class BookingSagaTest {
         jobs.retrySeatSync();
 
         assertEquals(SeatSyncAction.NONE, byKey(key).getSeatSyncAction());
-        verify(seatClient, times(2)).release(argThat(release -> release.holdRef().equals(failed.getBookingRef())));
+        verify(seatClient, times(2)).release(argThat(release -> release.getHoldRef().equals(failed.getBookingRef())));
     }
-
-    // ------------------------------------------------------------ payment confirmation
 
     @Test
     void paymentConfirmsBookingAndRetriesAreIdempotent() {
-        String ref = bookingService.create(key(), request()).booking().bookingRef();
+        String ref = bookingService.create(key(), request()).getBooking().getBookingRef();
 
-        assertEquals(BookingStatus.CONFIRMED, confirmationService.confirm(ref, payment("pay_1", TOTAL)).status());
-        assertEquals(BookingStatus.CONFIRMED, confirmationService.confirm(ref, payment("pay_1", TOTAL)).status());
+        assertEquals(BookingStatus.CONFIRMED, confirmationService.confirm(ref, payment("pay_1", TOTAL)).getStatus());
+        assertEquals(BookingStatus.CONFIRMED, confirmationService.confirm(ref, payment("pay_1", TOTAL)).getStatus());
         RefundRequiredException secondPayment = assertThrows(RefundRequiredException.class,
                 () -> confirmationService.confirm(ref, payment("pay_2", TOTAL)));
         assertEquals("ALREADY_CONFIRMED_BY_ANOTHER_PAYMENT", secondPayment.getMessage());
@@ -238,7 +227,7 @@ class BookingSagaTest {
 
     @Test
     void wrongAmountIsNeverConfirmed() {
-        String ref = bookingService.create(key(), request()).booking().bookingRef();
+        String ref = bookingService.create(key(), request()).getBooking().getBookingRef();
 
         assertThrows(RefundRequiredException.class, () -> confirmationService.confirm(ref, payment("pay_1", new BigDecimal("1.00"))));
         assertEquals(BookingStatus.PAYMENT_PENDING, repository.findWithPassengersByBookingRef(ref).orElseThrow().getStatus());
@@ -247,22 +236,22 @@ class BookingSagaTest {
 
     @Test
     void latePaymentAfterExpiryReHoldsFreeSeatsAndConfirms() {
-        String ref = bookingService.create(key(), request()).booking().bookingRef();
+        String ref = bookingService.create(key(), request()).getBooking().getBookingRef();
         expireNow(ref);
         assertEquals(1, jobs.expireOverdue());
         assertEquals(BookingStatus.EXPIRED, repository.findWithPassengersByBookingRef(ref).orElseThrow().getStatus());
 
-        doThrow(new DownstreamConflictException("HOLD_LOST", Map.of()))                 // hold was released at expiry
-                .doReturn(new SeatCommands.OperationResult(ref, "CONFIRM", 2))           // after re-hold
+        doThrow(new DownstreamConflictException("HOLD_LOST", Map.of()))
+                .doReturn(new SeatCommands.OperationResult(ref, "CONFIRM", 2))
                 .when(seatClient).confirm(any());
 
-        assertEquals(BookingStatus.CONFIRMED, confirmationService.confirm(ref, payment("pay_late", TOTAL)).status());
-        verify(seatClient, times(2)).hold(argThat(hold -> hold.holdRef().equals(ref)));  // original + re-hold
+        assertEquals(BookingStatus.CONFIRMED, confirmationService.confirm(ref, payment("pay_late", TOTAL)).getStatus());
+        verify(seatClient, times(2)).hold(argThat(hold -> hold.getHoldRef().equals(ref)));
     }
 
     @Test
     void latePaymentWhenSeatsAreGoneFailsAndRequiresRefund() {
-        String ref = bookingService.create(key(), request()).booking().bookingRef();
+        String ref = bookingService.create(key(), request()).getBooking().getBookingRef();
         expireNow(ref);
         jobs.expireOverdue();
         doThrow(new DownstreamConflictException("HOLD_LOST", Map.of())).when(seatClient).confirm(any());
@@ -277,27 +266,25 @@ class BookingSagaTest {
         assertTrue(booking.isRefundRequired());
     }
 
-    // ------------------------------------------------------------ cancellation
-
     @Test
     void cancellingConfirmedBookingFreesSeatsAndFlagsRefund() {
-        String ref = bookingService.create(key(), request()).booking().bookingRef();
+        String ref = bookingService.create(key(), request()).getBooking().getBookingRef();
         confirmationService.confirm(ref, payment("pay_1", TOTAL));
 
         var cancelled = bookingService.cancel(ref);
 
-        assertEquals(BookingStatus.CANCELLED, cancelled.status());
-        assertTrue(cancelled.refundRequired());
-        verify(seatClient).cancel(argThat(cancel -> cancel.holdRef().equals(ref)));
-        verify(paymentClient).requestRefund(argThat(refund -> refund.bookingRef().equals(ref) && refund.paymentRef().equals("pay_1")));
+        assertEquals(BookingStatus.CANCELLED, cancelled.getStatus());
+        assertTrue(cancelled.isRefundRequired());
+        verify(seatClient).cancel(argThat(cancel -> cancel.getHoldRef().equals(ref)));
+        verify(paymentClient).requestRefund(argThat(refund -> refund.getBookingRef().equals(ref) && refund.getPaymentRef().equals("pay_1")));
         assertNotNull(repository.findWithPassengersByBookingRef(ref).orElseThrow().getRefundRequestedAt());
-        assertEquals(BookingStatus.CANCELLED, bookingService.cancel(ref).status()); // idempotent
+        assertEquals(BookingStatus.CANCELLED, bookingService.cancel(ref).getStatus());
         verify(paymentClient, times(1)).requestRefund(any());
     }
 
     @Test
     void refundRequestFailingDuringCancelIsRetriedByTheJob() {
-        String ref = bookingService.create(key(), request()).booking().bookingRef();
+        String ref = bookingService.create(key(), request()).getBooking().getBookingRef();
         confirmationService.confirm(ref, payment("pay_9", TOTAL));
         doThrow(new RuntimeException("payment-service down")).doNothing().when(paymentClient).requestRefund(any());
 
@@ -307,13 +294,13 @@ class BookingSagaTest {
         assertTrue(jobs.requestPendingRefunds() >= 1);
 
         assertNotNull(repository.findWithPassengersByBookingRef(ref).orElseThrow().getRefundRequestedAt());
-        verify(paymentClient, times(2)).requestRefund(argThat(refund -> refund.paymentRef().equals("pay_9")));
+        verify(paymentClient, times(2)).requestRefund(argThat(refund -> refund.getPaymentRef().equals("pay_9")));
     }
 
     @Test
     void paymentForAlreadyCancelledBookingIsRejectedWithoutTouchingSeats() {
-        String ref = bookingService.create(key(), request()).booking().bookingRef();
-        bookingService.cancel(ref);                                  // PAYMENT_PENDING -> CANCELLED, seats released
+        String ref = bookingService.create(key(), request()).getBooking().getBookingRef();
+        bookingService.cancel(ref);
 
         RefundRequiredException refund = assertThrows(RefundRequiredException.class,
                 () -> confirmationService.confirm(ref, payment("pay_1", TOTAL)));
@@ -324,8 +311,7 @@ class BookingSagaTest {
 
     @Test
     void userCancelLandingWhilePaymentConfirmIsInFlightGivesSeatsBackAndRequiresRefund() {
-        String ref = bookingService.create(key(), request()).booking().bookingRef();
-        // While confirm is talking to seat-service, the user's cancel commits (PAYMENT_PENDING -> CANCELLED).
+        String ref = bookingService.create(key(), request()).getBooking().getBookingRef();
         doAnswer(call -> {
             bookingService.cancel(ref);
             return new SeatCommands.OperationResult(ref, "CONFIRM", 2);
@@ -335,19 +321,16 @@ class BookingSagaTest {
                 () -> confirmationService.confirm(ref, payment("pay_1", TOTAL)));
 
         assertEquals("BOOKING_NOT_CONFIRMABLE_CANCELLED", refund.getMessage());
-        verify(seatClient).cancel(argThat(cancel -> cancel.holdRef().equals(ref)));   // seats not left BOOKED
+        verify(seatClient).cancel(argThat(cancel -> cancel.getHoldRef().equals(ref)));
         Booking booking = repository.findWithPassengersByBookingRef(ref).orElseThrow();
         assertEquals(BookingStatus.CANCELLED, booking.getStatus());
         assertTrue(booking.isRefundRequired());
         assertEquals(SeatSyncAction.NONE, booking.getSeatSyncAction());
     }
 
-    // ------------------------------------------------------------ recovery job
-
     @Test
     void bookingStuckInInitiatedIsFailedAndItsSeatsReleased() {
-        String ref = bookingService.create(key(), request()).booking().bookingRef();
-        // Simulate a crash between "insert INITIATED" and "hold seats".
+        String ref = bookingService.create(key(), request()).getBooking().getBookingRef();
         jdbc.update("UPDATE bookings SET status='INITIATED', created_at=? WHERE booking_ref=?",
                 Timestamp.from(Instant.now().minus(Duration.ofMinutes(10))), ref);
 
@@ -356,10 +339,8 @@ class BookingSagaTest {
         Booking booking = repository.findWithPassengersByBookingRef(ref).orElseThrow();
         assertEquals(BookingStatus.FAILED, booking.getStatus());
         assertEquals("ABANDONED", booking.getFailureReason());
-        verify(seatClient).release(argThat(release -> release.holdRef().equals(ref)));
+        verify(seatClient).release(argThat(release -> release.getHoldRef().equals(ref)));
     }
-
-    // ------------------------------------------------------------ helpers
 
     private CreateBookingRequest request() {
         CreateBookingRequest request = new CreateBookingRequest();
@@ -418,7 +399,6 @@ class BookingSagaTest {
                     start.await();
                     task.run(index);
                 } catch (Exception ignored) {
-                    // each task records its own outcome
                 } finally {
                     done.countDown();
                 }

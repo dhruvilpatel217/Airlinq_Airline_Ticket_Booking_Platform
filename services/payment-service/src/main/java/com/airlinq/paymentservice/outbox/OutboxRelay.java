@@ -21,14 +21,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
-/**
- * Delivers outbox events at-least-once:
- *   claim (lease) -> run handler (no transaction open) -> DONE | retry with exponential backoff | DEAD
- *
- * At-least-once means a handler can run twice for one event (e.g. the process dies after the
- * remote call but before markDone). That is why every handler's remote call is idempotent:
- * booking confirm dedupes by paymentRef, and refunds are guarded by the payment status.
- */
 @Component
 public class OutboxRelay {
     private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
@@ -47,14 +39,13 @@ public class OutboxRelay {
         this.payments = payments;
         handlerBeans.forEach(handler -> handlers.put(handler.type(), handler));
         this.transactionTemplate = transactionTemplate;
-        this.config = properties.outbox();
+        this.config = properties.getOutbox();
         this.clock = clock;
     }
 
-    /** One polling round. Safe to run concurrently on many instances (claims are exclusive). */
     public int runOnce() {
         int processed = 0;
-        for (Long id : outbox.findDueIds(OutboxStatus.PENDING, clock.instant(), PageRequest.of(0, config.batchSize()))) {
+        for (Long id : outbox.findDueIds(OutboxStatus.PENDING, clock.instant(), PageRequest.of(0, config.getBatchSize()))) {
             if (claim(id)) {
                 process(id);
                 processed++;
@@ -63,7 +54,6 @@ public class OutboxRelay {
         return processed;
     }
 
-    /** Fast path after a capture/refund request: try right away instead of waiting for the next poll. */
     public void deliverNow(Long paymentId, OutboxEventType type) {
         try {
             outbox.findByPaymentIdAndEventType(paymentId, type)
@@ -78,7 +68,7 @@ public class OutboxRelay {
 
     private boolean claim(Long eventId) {
         Instant now = clock.instant();
-        Integer rows = transactionTemplate.execute(status -> outbox.tryClaim(eventId, owner, now.plus(config.lease()), now, OutboxStatus.PENDING));
+        Integer rows = transactionTemplate.execute(status -> outbox.tryClaim(eventId, owner, now.plus(config.getLease()), now, OutboxStatus.PENDING));
         return rows != null && rows == 1;
     }
 
@@ -95,7 +85,7 @@ public class OutboxRelay {
                     clock.instant(), OutboxStatus.PENDING, OutboxStatus.DEAD));
         } catch (RuntimeException retryable) {
             int attempt = event.getAttempts() + 1;
-            if (attempt >= config.maxAttempts()) {
+            if (attempt >= config.getMaxAttempts()) {
                 log.error("Outbox event {} gave up after {} attempts", eventId, attempt);
                 transactionTemplate.executeWithoutResult(status -> outbox.markDead(eventId, owner,
                         truncate("MAX_ATTEMPTS: " + retryable.getMessage()), clock.instant(), OutboxStatus.PENDING, OutboxStatus.DEAD));
@@ -107,11 +97,10 @@ public class OutboxRelay {
         }
     }
 
-    /** base * 2^(attempt-1), capped: 5s, 10s, 20s, 40s ... up to 10 min. */
     Duration backoff(int attempt) {
         long factor = 1L << Math.min(attempt - 1, 20);
-        Duration delay = config.baseBackoff().multipliedBy(factor);
-        return delay.compareTo(config.maxBackoff()) > 0 ? config.maxBackoff() : delay;
+        Duration delay = config.getBaseBackoff().multipliedBy(factor);
+        return delay.compareTo(config.getMaxBackoff()) > 0 ? config.getMaxBackoff() : delay;
     }
 
     private static String truncate(String message) {

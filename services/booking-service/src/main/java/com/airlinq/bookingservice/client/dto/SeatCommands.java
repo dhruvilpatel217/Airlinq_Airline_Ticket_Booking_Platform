@@ -1,29 +1,65 @@
 package com.airlinq.bookingservice.client.dto;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
 
 import java.time.Instant;
 import java.util.List;
 
-/** Request/response bodies of seat-service's internal inventory API. */
 public final class SeatCommands {
     private SeatCommands() {
     }
 
-    public record Hold(Long flightInstanceId, List<Long> seatInstanceIds, String holdRef, Long userId) {
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class Hold {
+        private Long flightInstanceId;
+        private List<Long> seatInstanceIds;
+        private String holdRef;
+        private Long userId;
     }
 
-    public record Confirm(String holdRef, List<Long> seatInstanceIds) {
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class Confirm {
+        private String holdRef;
+        private List<Long> seatInstanceIds;
     }
 
-    public record Release(String holdRef) {
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class Release {
+        private String holdRef;
     }
 
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record HoldResult(String holdRef, Long flightInstanceId, Instant heldUntil) {
+    public static class HoldResult {
+        private String holdRef;
+        private Long flightInstanceId;
+        private Instant heldUntil;
     }
 
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
     @JsonIgnoreProperties(ignoreUnknown = true)
-    public record OperationResult(String holdRef, String operation, long affectedSeats) {
+    public static class OperationResult {
+        private String holdRef;
+        private String operation;
+        private long affectedSeats;
     }
 }

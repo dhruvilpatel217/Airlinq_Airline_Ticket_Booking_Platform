@@ -12,7 +12,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 
 import java.util.List;
 
-/** Public seat read + seat-service's internal inventory API (reached via Eureka, not the gateway). */
 @FeignClient(name = "seat-service", configuration = FeignConfig.class)
 public interface SeatClient {
     @GetMapping("/api/seat-instances/flight-instance/{flightInstanceId}")

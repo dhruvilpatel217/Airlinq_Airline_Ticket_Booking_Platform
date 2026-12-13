@@ -17,6 +17,11 @@ import com.airlinq.pricingservice.service.impl.QuoteServiceImpl;
 import com.airlinq.pricingservice.util.CurrentUser;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
 
 import java.math.BigDecimal;
 import java.time.Duration;
@@ -29,21 +34,20 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
 class QuoteServiceImplTest {
     private static final long CUSTOMER = 42L;
 
-    private FareRepository fareRepository;
-    private PriceQuoteRepository quoteRepository;
-    private FlightClient flightClient;
-    private CurrentUser currentUser;
+    @Mock private FareRepository fareRepository;
+    @Mock private PriceQuoteRepository quoteRepository;
+    @Mock private FlightClient flightClient;
+    @Mock private CurrentUser currentUser;
+
     private QuoteServiceImpl service;
 
     @BeforeEach
     void setUp() {
-        fareRepository = mock(FareRepository.class);
-        quoteRepository = mock(PriceQuoteRepository.class);
-        flightClient = mock(FlightClient.class);
-        currentUser = mock(CurrentUser.class);
         when(currentUser.requireId()).thenReturn(CUSTOMER);
         when(quoteRepository.save(any(PriceQuote.class))).thenAnswer(call -> call.getArgument(0));
 
@@ -62,16 +66,15 @@ class QuoteServiceImplTest {
 
         assertEquals(new BigDecimal("4875.00"), quote.getPerPassengerTotal());
         assertEquals(new BigDecimal("14625.00"), quote.getTotalAmount());
-        assertEquals(4L, quote.getFareVersion());                      // which fare version was priced
+        assertEquals(4L, quote.getFareVersion());
         assertEquals(NOW.plus(Duration.ofMinutes(15)), quote.getExpiresAt());
         assertFalse(quote.isExpired());
-        BigDecimal linesTotal = quote.getLines().stream().map(PriceLine::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal linesTotal = quote.getLines().stream().map(PriceLine::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
         assertEquals(quote.getPerPassengerTotal(), linesTotal);
     }
 
     @Test
     void quoteUsesLiveDepartureNotTheStoredCopy() {
-        // Stored copy says 90 days away, but the flight was moved to 3 days away: last-minute price applies.
         Fare fare = TestFixtures.fare(10L, 7L, "5000.00", CabinClass.ECONOMY, daysFromNow(90), 1L);
         when(fareRepository.findById(10L)).thenReturn(Optional.of(fare));
         when(flightClient.getFlightInstanceById(500L)).thenReturn(liveInstance("DELAYED", daysFromNow(3)));

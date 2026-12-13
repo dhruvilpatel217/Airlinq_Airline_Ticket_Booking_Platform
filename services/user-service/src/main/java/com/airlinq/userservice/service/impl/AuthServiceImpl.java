@@ -90,11 +90,9 @@ public class AuthServiceImpl implements AuthService {
     @Override
     public AuthResponse login(LoginRequest request) {
 
-        // Email and username are both stored lower-case at signup.
         String identifier = request.identifier().trim().toLowerCase();
 
-        // 1. Find user by email (contains '@') or by username. Same error either way, so the
-        //    response never reveals which emails/usernames exist.
+        // 1. Find user by email or username
         User user = (identifier.contains("@")
                 ? userRepository.findByEmail(identifier)
                 : userRepository.findByUsername(identifier))

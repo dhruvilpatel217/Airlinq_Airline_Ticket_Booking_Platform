@@ -11,7 +11,6 @@ import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
 
-/** One per-passenger line of a frozen quote (base fare, adjustment, tax, fee). */
 @Embeddable
 @Getter
 @NoArgsConstructor

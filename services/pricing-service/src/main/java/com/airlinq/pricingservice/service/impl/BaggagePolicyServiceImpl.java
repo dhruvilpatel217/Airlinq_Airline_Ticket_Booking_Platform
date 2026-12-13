@@ -29,11 +29,6 @@ public class BaggagePolicyServiceImpl implements BaggagePolicyService {
         this.transactionTemplate = transactionTemplate;
     }
 
-    /**
-     * PUT = create-or-replace, so the call is idempotent: sending the same body twice leaves
-     * the same state. If two first-time PUTs race, the unique key on fare_id lets exactly one
-     * insert win and the other gets 409 (a retry then succeeds as an update).
-     */
     @Override
     public BaggagePolicyResponse upsert(Long fareId, BaggagePolicyRequest request) {
         AirlineResponse airline = ownership.ownerAirline();

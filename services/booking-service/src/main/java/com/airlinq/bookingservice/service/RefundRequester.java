@@ -5,11 +5,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
-/**
- * Asks payment-service to refund a cancelled, paid booking. The obligation itself is already
- * persisted (refund_required = true, refund_requested_at = NULL), so a failure here only means
- * the maintenance job asks again later. payment-service dedupes, so asking twice is harmless.
- */
 @Component
 public class RefundRequester {
     private static final Logger log = LoggerFactory.getLogger(RefundRequester.class);

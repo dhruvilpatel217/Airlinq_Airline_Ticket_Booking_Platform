@@ -6,7 +6,6 @@ import feign.codec.ErrorDecoder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.security.access.AccessDeniedException;
 
-/** Downstream 404 stays 404; only real outages (5xx, no instance) become 503. */
 public class FeignConfig {
 
     @Bean

@@ -9,10 +9,6 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-/**
- * Exists ONLY with payment.gateway=fake. Plays the role of Razorpay's browser checkout so the
- * full flow can be tested from Postman: create order -> this endpoint -> POST /api/payments/verify.
- */
 @RestController
 @ConditionalOnProperty(prefix = "payment", name = "gateway", havingValue = "fake", matchIfMissing = true)
 public class DevCheckoutController {

@@ -13,10 +13,6 @@ import java.io.InputStream;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/**
- * Keeps booking-service's error code and details. A 409 with refundRequired = true is a
- * definitive business answer ("this money must go back"), while 5xx/timeouts mean "retry later".
- */
 public class FeignConfig {
     private static final JsonMapper JSON = JsonMapper.builder().build();
 

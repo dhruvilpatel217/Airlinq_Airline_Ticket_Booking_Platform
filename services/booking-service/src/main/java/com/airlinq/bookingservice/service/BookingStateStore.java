@@ -11,11 +11,6 @@ import java.time.Instant;
 import java.util.Collection;
 import java.util.EnumSet;
 
-/**
- * Every booking state change, each in its own short transaction. The saga never holds a DB
- * transaction open across a network call: it commits a state, calls another service, then
- * commits the next state. Returns true if THIS call performed the transition.
- */
 @Component
 public class BookingStateStore {
     private final BookingRepository repository;

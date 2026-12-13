@@ -6,7 +6,6 @@ import com.airlinq.seatservice.exception.ResourceNotFoundException;
 import com.airlinq.seatservice.util.CurrentUser;
 import org.springframework.stereotype.Component;
 
-/** The caller's airline, always derived from the token via airline-service (never from the body). */
 @Component
 public class AirlineOwnership {
     private final AirlineClient airlineClient;

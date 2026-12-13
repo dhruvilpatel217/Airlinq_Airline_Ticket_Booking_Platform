@@ -107,7 +107,6 @@ public class GlobalExceptionHandler {
         );
     }
 
-    /** A dependency (user-service) is down or timed out: 503, not an unhandled 500/403. */
     @ExceptionHandler(RemoteServiceException.class)
     public ResponseEntity<ApiError> handleRemoteService(
             RemoteServiceException exception,

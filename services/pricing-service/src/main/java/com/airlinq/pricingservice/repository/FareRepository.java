@@ -19,7 +19,6 @@ public interface FareRepository extends JpaRepository<Fare, Long> {
 
     List<Fare> findByFlightInstanceIdAndStatus(Long flightInstanceId, FareStatus status);
 
-    /** One query for a whole search-results page; uses idx_fare_instance_status. */
     List<Fare> findByFlightInstanceIdInAndStatus(Collection<Long> flightInstanceIds, FareStatus status);
 
     Page<Fare> findByAirlineId(Long airlineId, Pageable pageable);

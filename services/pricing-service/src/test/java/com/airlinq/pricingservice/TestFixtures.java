@@ -21,12 +21,21 @@ final class TestFixtures {
     static final Instant NOW = Instant.parse("2026-01-01T00:00:00Z");
     static final Clock CLOCK = Clock.fixed(NOW, ZoneOffset.UTC);
 
-    static final PricingProperties PROPERTIES = new PricingProperties(
-            new BigDecimal("0.80"), new BigDecimal("2.00"),
-            new BigDecimal("0.05"), new BigDecimal("0.12"),
-            new BigDecimal("150.00"), Duration.ofMinutes(15), 9);
+    static final PricingProperties PROPERTIES = properties();
 
     private TestFixtures() {
+    }
+
+    private static PricingProperties properties() {
+        PricingProperties properties = new PricingProperties();
+        properties.setMinMultiplier(new BigDecimal("0.80"));
+        properties.setMaxMultiplier(new BigDecimal("2.00"));
+        properties.setEconomyTaxRate(new BigDecimal("0.05"));
+        properties.setPremiumTaxRate(new BigDecimal("0.12"));
+        properties.setConvenienceFee(new BigDecimal("150.00"));
+        properties.setQuoteTtl(Duration.ofMinutes(15));
+        properties.setMaxPassengersPerQuote(9);
+        return properties;
     }
 
     static PricingEngine engine() {

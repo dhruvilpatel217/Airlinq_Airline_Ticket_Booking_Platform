@@ -6,12 +6,6 @@ import feign.codec.ErrorDecoder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.security.access.AccessDeniedException;
 
-/**
- * Translates downstream HTTP errors into this service's exceptions.
- *
- * Only real outages (5xx, load balancer has no instance) become 503. A 404 from a
- * dependency is a business fact ("that flight instance does not exist"), so it stays a 404.
- */
 public class FeignConfig {
 
     @Bean

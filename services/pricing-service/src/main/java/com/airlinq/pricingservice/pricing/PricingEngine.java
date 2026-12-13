@@ -13,18 +13,6 @@ import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
 
-/**
- * Turns a base fare into a final per-passenger price.
- *
- * Pipeline:
- *   1. every FareMultiplierRule proposes a multiplier (Strategy pattern)
- *   2. multipliers are multiplied together, then clamped to [min, max] (guard rail)
- *   3. adjusted fare = base fare x clamped multiplier, rounded
- *   4. every ChargeRule adds a tax/fee line computed on the adjusted fare
- *   5. total = sum of the rounded lines
- *
- * Stateless and thread-safe: rules are injected once, all inputs arrive in PricingContext.
- */
 @Component
 public class PricingEngine {
     private final List<FareMultiplierRule> multiplierRules;
@@ -44,12 +32,12 @@ public class PricingEngine {
                 .flatMap(Optional::stream)
                 .toList();
 
-        BigDecimal raw = applied.stream().map(Multiplier::factor).reduce(BigDecimal.ONE, BigDecimal::multiply);
-        BigDecimal clamped = raw.max(properties.minMultiplier()).min(properties.maxMultiplier());
+        BigDecimal raw = applied.stream().map(Multiplier::getFactor).reduce(BigDecimal.ONE, BigDecimal::multiply);
+        BigDecimal clamped = raw.max(properties.getMinMultiplier()).min(properties.getMaxMultiplier());
         boolean capped = clamped.compareTo(raw) != 0;
         BigDecimal multiplier = clamped.setScale(4, RoundingMode.HALF_UP);
 
-        BigDecimal base = Money.round(context.baseFare());
+        BigDecimal base = Money.round(context.getBaseFare());
         BigDecimal adjusted = Money.round(base.multiply(multiplier));
 
         List<PriceLine> lines = new ArrayList<>();
@@ -64,20 +52,21 @@ public class PricingEngine {
 
         BigDecimal taxes = sum(lines, PriceLineType.TAX);
         BigDecimal fees = sum(lines, PriceLineType.FEE);
-        BigDecimal total = lines.stream().map(PriceLine::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+        // sum of the rounded lines, so the receipt always adds up to the cent
+        BigDecimal total = lines.stream().map(PriceLine::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
 
         return new PriceBreakdown(base, multiplier, capped, adjusted, taxes, fees, total,
                 List.copyOf(lines), applied);
     }
 
     private static BigDecimal sum(List<PriceLine> lines, PriceLineType type) {
-        return lines.stream().filter(line -> line.type() == type).map(PriceLine::amount)
+        return lines.stream().filter(line -> line.getType() == type).map(PriceLine::getAmount)
                 .reduce(BigDecimal.ZERO.setScale(Money.SCALE), BigDecimal::add);
     }
 
     private static String adjustmentDescription(List<Multiplier> applied, BigDecimal multiplier, boolean capped) {
         String rules = applied.stream()
-                .map(m -> m.code() + " x" + m.factor().toPlainString())
+                .map(m -> m.getCode() + " x" + m.getFactor().toPlainString())
                 .collect(Collectors.joining(", "));
         return "Dynamic pricing x" + multiplier.stripTrailingZeros().toPlainString()
                 + " (" + rules + (capped ? ", capped" : "") + ")";

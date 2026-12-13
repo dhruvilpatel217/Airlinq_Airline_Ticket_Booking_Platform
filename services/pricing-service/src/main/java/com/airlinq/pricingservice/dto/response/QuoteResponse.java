@@ -23,7 +23,6 @@ public class QuoteResponse {
     private String currency;
     private Integer passengerCount;
     private BigDecimal appliedMultiplier;
-    /** Per-passenger lines; they add up exactly to perPassengerTotal. */
     private List<PriceLine> lines;
     private BigDecimal perPassengerTotal;
     private BigDecimal totalAmount;

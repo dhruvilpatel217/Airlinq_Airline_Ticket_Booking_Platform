@@ -12,7 +12,6 @@ public class ConfirmSeatsRequest {
     @NotBlank
     private String holdRef;
 
-    /** The seats the booking expects; all of them must end up BOOKED or nothing is confirmed. */
     @NotEmpty
     private List<@NotNull Long> seatInstanceIds;
 }

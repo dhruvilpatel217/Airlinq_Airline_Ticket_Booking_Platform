@@ -42,8 +42,12 @@ class SeatHoldServiceImplTest {
         }).when(tx).executeWithoutResult(any());
         when(tx.execute(any())).thenAnswer(call -> call.<TransactionCallback<?>>getArgument(0).doInTransaction(null));
 
-        SeatProperties properties = new SeatProperties(Duration.ofMinutes(10), 9,
-                new SeatProperties.Sweeper(false, Duration.ofSeconds(60), Duration.ofMinutes(5)));
+        SeatProperties properties = new SeatProperties();
+        properties.setHoldTtl(Duration.ofMinutes(10));
+        properties.setMaxSeatsPerHold(9);
+        properties.getSweeper().setEnabled(false);
+        properties.getSweeper().setInterval(Duration.ofSeconds(60));
+        properties.getSweeper().setGrace(Duration.ofMinutes(5));
         service = new SeatHoldServiceImpl(repository, tx, properties, CLOCK);
     }
 
@@ -51,7 +55,7 @@ class SeatHoldServiceImplTest {
     void claimsSeatsInAscendingIdOrderToAvoidDeadlocks() {
         when(repository.tryHold(anyLong(), anyLong(), anyString(), anyLong(), any(), any(), any(), any(), any())).thenReturn(1);
 
-        service.hold(holdRequest(List.of(30L, 10L, 20L, 10L)));   // unsorted, with a duplicate
+        service.hold(holdRequest(List.of(30L, 10L, 20L, 10L)));
 
         InOrder order = inOrder(repository);
         order.verify(repository).tryHold(eq(10L), anyLong(), anyString(), anyLong(), any(), any(), any(), any(), any());
@@ -66,7 +70,6 @@ class SeatHoldServiceImplTest {
         when(repository.tryHold(eq(20L), anyLong(), anyString(), anyLong(), any(), any(), any(), any(), any())).thenReturn(0);
 
         assertThrows(SeatsUnavailableException.class, () -> service.hold(holdRequest(List.of(10L, 20L, 30L))));
-        // Seat 30 is never attempted; seat 10 is undone by the transaction rollback.
         verify(repository, never()).tryHold(eq(30L), anyLong(), anyString(), anyLong(), any(), any(), any(), any(), any());
     }
 
@@ -91,7 +94,6 @@ class SeatHoldServiceImplTest {
 
     @Test
     void repeatedConfirmIsIdempotent() {
-        // Second call: nothing left to update, but both seats are already BOOKED by this hold.
         when(repository.confirm(anyCollection(), eq("BKG-123456"), any(), any(), any())).thenReturn(0);
         when(repository.countByIdInAndHoldRefAndStatus(anyCollection(), eq("BKG-123456"), eq(SeatStatus.BOOKED))).thenReturn(2L);
 
@@ -99,7 +101,7 @@ class SeatHoldServiceImplTest {
         request.setHoldRef("BKG-123456");
         request.setSeatInstanceIds(List.of(10L, 20L));
 
-        assertEquals(0, service.confirm(request).affectedSeats());
+        assertEquals(0, service.confirm(request).getAffectedSeats());
     }
 
     private static HoldSeatsRequest holdRequest(List<Long> ids) {

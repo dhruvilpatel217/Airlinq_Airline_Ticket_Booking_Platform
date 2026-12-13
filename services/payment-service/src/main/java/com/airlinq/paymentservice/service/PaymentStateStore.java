@@ -14,7 +14,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.EnumSet;
 
-/** Every payment state change, each in its own short transaction (never across a network call). */
 @Component
 public class PaymentStateStore {
     private final PaymentRepository payments;
@@ -30,13 +29,8 @@ public class PaymentStateStore {
         this.clock = clock;
     }
 
-    /**
-     * THE transactional-outbox write: the capture and the obligation to tell booking-service
-     * commit together or not at all.
-     *
-     * @return true if this call captured the payment (false = someone already did)
-     */
     public boolean captureAndEnqueueConfirm(Long paymentId, String gatewayPaymentId) {
+        // capture and its outbox row must commit in the same transaction
         Boolean captured = transactionTemplate.execute(status -> {
             Instant now = clock.instant();
             int rows = payments.markCaptured(paymentId, gatewayPaymentId, now,
@@ -54,14 +48,12 @@ public class PaymentStateStore {
         return rows != null && rows > 0;
     }
 
-    /** Idempotent: at most one refund event per payment (unique (payment_id, event_type)). */
     public void enqueueRefund(Long paymentId) {
         if (outbox.findByPaymentIdAndEventType(paymentId, OutboxEventType.REFUND_PAYMENT).isPresent()) return;
         try {
             transactionTemplate.executeWithoutResult(status ->
                     outbox.save(newEvent(paymentId, OutboxEventType.REFUND_PAYMENT, clock.instant())));
         } catch (DataIntegrityViolationException alreadyQueued) {
-            // a concurrent request queued it first: same outcome
         }
     }
 

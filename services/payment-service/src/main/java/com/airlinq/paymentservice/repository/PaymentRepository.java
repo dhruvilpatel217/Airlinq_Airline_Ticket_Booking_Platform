@@ -27,10 +27,6 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
 
     Optional<Payment> findByGatewayPaymentId(String gatewayPaymentId);
 
-    /**
-     * CREATED (or FAILED: a customer can retry on the same Razorpay order after a declined card)
-     * -> CAPTURED. Exactly one of (checkout verify, webhook) wins; the other sees 0 rows.
-     */
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("""
             UPDATE Payment p SET p.status = :captured, p.gatewayPaymentId = :gatewayPaymentId, p.openOrderKey = NULL,

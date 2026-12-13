@@ -30,7 +30,6 @@ public class Payment {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    /** Our public id (PAY...). Sent to booking-service as the paymentId. */
     @Column(name = "payment_ref", nullable = false, length = 20, updatable = false)
     private String paymentRef;
 
@@ -43,7 +42,6 @@ public class Payment {
     @Column(nullable = false, precision = 14, scale = 2, updatable = false)
     private BigDecimal amount;
 
-    /** Smallest currency unit (paise): what the gateway API expects. Never floating point. */
     @Column(nullable = false, updatable = false)
     private Long amountMinor;
 
@@ -59,10 +57,6 @@ public class Payment {
     @Column(name = "gateway_payment_id", length = 64)
     private String gatewayPaymentId;
 
-    /**
-     * = booking_ref while this payment is CREATED, NULL otherwise. The unique key on it means
-     * "at most one open order per booking" (MySQL has no partial unique indexes; NULLs don't collide).
-     */
     @Column(name = "open_order_key", length = 12)
     private String openOrderKey;
 

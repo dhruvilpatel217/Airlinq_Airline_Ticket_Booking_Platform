@@ -31,14 +31,13 @@ spring:
             connectTimeout: 3000
             readTimeout: 3000
 
-# Dynamic pricing configuration (amounts are in INR).
 pricing:
-  min-multiplier: 0.80          # dynamic price can never drop below 80% of the base fare
-  max-multiplier: 2.00          # ...or rise above 200% of it
-  economy-tax-rate: 0.05        # GST on economy tickets
-  premium-tax-rate: 0.12        # GST on premium economy / business / first
-  convenience-fee: 150.00       # flat fee per passenger
-  quote-ttl: 15m                # how long a price quote is honoured
+  min-multiplier: 0.80
+  max-multiplier: 2.00
+  economy-tax-rate: 0.05
+  premium-tax-rate: 0.12
+  convenience-fee: 150.00
+  quote-ttl: 15m
   max-passengers-per-quote: 9
 
 eureka:

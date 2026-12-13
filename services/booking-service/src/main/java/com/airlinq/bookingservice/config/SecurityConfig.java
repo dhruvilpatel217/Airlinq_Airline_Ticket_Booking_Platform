@@ -9,11 +9,6 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
-/**
- * /internal/** (read a booking, confirm it after payment) is the service-to-service API used by
- * payment-service. It is NOT routed by the API gateway, so it is unreachable from outside the
- * private network. That is the trust boundary; in production add mTLS or signed service tokens.
- */
 @Configuration
 @EnableMethodSecurity
 public class SecurityConfig {

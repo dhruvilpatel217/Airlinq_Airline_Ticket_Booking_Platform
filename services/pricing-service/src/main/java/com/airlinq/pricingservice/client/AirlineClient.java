@@ -9,7 +9,6 @@ import org.springframework.web.bind.annotation.PathVariable;
 
 @FeignClient(name = "airline-service", configuration = FeignConfig.class)
 public interface AirlineClient {
-    /** Airline owned by the caller (identity travels in the forwarded X-User-* headers). */
     @GetMapping("/api/airline/admin")
     AirlineResponse getOwnAirline();
 

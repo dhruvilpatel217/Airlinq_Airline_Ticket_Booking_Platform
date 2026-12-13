@@ -56,10 +56,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
-/**
- * Payment flows against REAL MySQL with the real (fake-provider) HMAC signing; only
- * booking-service is mocked. Runs only when DB_PASSWORD is set.
- */
 @EnabledIfEnvironmentVariable(named = "DB_PASSWORD", matches = ".+")
 @SpringBootTest(properties = {
         "eureka.client.enabled=false",
@@ -75,17 +71,17 @@ class PaymentFlowTest {
     private static final BigDecimal TOTAL = new BigDecimal("9750.00");
     private static final AtomicLong SEQ = new AtomicLong(System.nanoTime() % 100_000);
 
-    @MockitoBean BookingClient bookingClient;
-    @MockitoBean CurrentUser currentUser;
-    @MockitoSpyBean PaymentGateway gateway;
+    @MockitoBean private BookingClient bookingClient;
+    @MockitoBean private CurrentUser currentUser;
+    @MockitoSpyBean private PaymentGateway gateway;
 
-    @Autowired PaymentService paymentService;
-    @Autowired WebhookService webhookService;
-    @Autowired OutboxRelay relay;
-    @Autowired FakeGateway fakeGateway;
-    @Autowired PaymentRepository payments;
-    @Autowired OutboxEventRepository outbox;
-    @Autowired JdbcTemplate jdbc;
+    @Autowired private PaymentService paymentService;
+    @Autowired private WebhookService webhookService;
+    @Autowired private OutboxRelay relay;
+    @Autowired private FakeGateway fakeGateway;
+    @Autowired private PaymentRepository payments;
+    @Autowired private OutboxEventRepository outbox;
+    @Autowired private JdbcTemplate jdbc;
 
     @BeforeEach
     void stubs() {
@@ -94,17 +90,15 @@ class PaymentFlowTest {
                 "PAYMENT_PENDING", TOTAL, "INR", Instant.now().plus(Duration.ofMinutes(10)), null, false));
     }
 
-    // ------------------------------------------------------------ orders
-
     @Test
     void openOrderIsReusedForTheSameBooking() {
         String booking = bookingRef();
         OrderResponse first = paymentService.createOrder(order(booking));
         OrderResponse second = paymentService.createOrder(order(booking));
 
-        assertEquals(first.paymentRef(), second.paymentRef());
-        assertEquals(first.gatewayOrderId(), second.gatewayOrderId());
-        assertEquals(975000L, first.amountMinor(), "gateway amounts are in paise");
+        assertEquals(first.getPaymentRef(), second.getPaymentRef());
+        assertEquals(first.getGatewayOrderId(), second.getGatewayOrderId());
+        assertEquals(975000L, first.getAmountMinor(), "gateway amounts are in paise");
         verify(gateway, times(1)).createOrder(anyLong(), anyString(), eq(booking));
     }
 
@@ -119,12 +113,10 @@ class PaymentFlowTest {
         assertThrows(IllegalStateException.class, () -> paymentService.createOrder(order("AQDONE01")));
     }
 
-    // ------------------------------------------------------------ capture
-
     @Test
     void forgedSignatureIsRejectedAndNothingChanges() {
         OrderResponse order = paymentService.createOrder(order(bookingRef()));
-        VerifyPaymentRequest forged = verifyRequest(order.gatewayOrderId(), "pay_fake_attacker", "00".repeat(32));
+        VerifyPaymentRequest forged = verifyRequest(order.getGatewayOrderId(), "pay_fake_attacker", "00".repeat(32));
 
         assertThrows(InvalidSignatureException.class, () -> paymentService.verify(forged));
 
@@ -137,13 +129,13 @@ class PaymentFlowTest {
     void verifiedPaymentIsCapturedAndBookingConfirmed() {
         String booking = bookingRef();
         OrderResponse order = paymentService.createOrder(order(booking));
-        FakeGateway.CheckoutResult checkout = fakeGateway.simulateCheckout(order.gatewayOrderId());
+        FakeGateway.CheckoutResult checkout = fakeGateway.simulateCheckout(order.getGatewayOrderId());
 
         var result = paymentService.verify(verifyRequest(checkout));
 
-        assertEquals(PaymentStatus.CAPTURED, result.status());
-        assertEquals(BookingOutcome.CONFIRMED, result.bookingOutcome());
-        verify(bookingClient).confirm(eq(booking), eq(new ConfirmBookingCommand(order.paymentRef(), TOTAL)));
+        assertEquals(PaymentStatus.CAPTURED, result.getStatus());
+        assertEquals(BookingOutcome.CONFIRMED, result.getBookingOutcome());
+        verify(bookingClient).confirm(eq(booking), eq(new ConfirmBookingCommand(order.getPaymentRef(), TOTAL)));
         assertEquals(OutboxStatus.DONE, event(order, OutboxEventType.CONFIRM_BOOKING).getStatus());
     }
 
@@ -151,12 +143,12 @@ class PaymentFlowTest {
     void checkoutCallbackAndWebhookForTheSamePaymentCaptureOnlyOnce() {
         String booking = bookingRef();
         OrderResponse order = paymentService.createOrder(order(booking));
-        FakeGateway.CheckoutResult checkout = fakeGateway.simulateCheckout(order.gatewayOrderId());
+        FakeGateway.CheckoutResult checkout = fakeGateway.simulateCheckout(order.getGatewayOrderId());
         String eventId = "evt_" + SEQ.incrementAndGet();
 
         paymentService.verify(verifyRequest(checkout));
-        assertTrue(sendWebhook(capturedEvent(order.gatewayOrderId(), checkout.razorpayPaymentId()), eventId));
-        assertFalse(sendWebhook(capturedEvent(order.gatewayOrderId(), checkout.razorpayPaymentId()), eventId), "redelivery is skipped");
+        assertTrue(sendWebhook(capturedEvent(order.getGatewayOrderId(), checkout.getRazorpayPaymentId()), eventId));
+        assertFalse(sendWebhook(capturedEvent(order.getGatewayOrderId(), checkout.getRazorpayPaymentId()), eventId), "redelivery is skipped");
 
         verify(bookingClient, times(1)).confirm(eq(booking), any());
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM payment_outbox WHERE payment_id = ?", Integer.class, payment(order).getId()));
@@ -167,7 +159,7 @@ class PaymentFlowTest {
         String booking = bookingRef();
         OrderResponse order = paymentService.createOrder(order(booking));
 
-        sendWebhook(capturedEvent(order.gatewayOrderId(), "pay_fake_tabclosed" + SEQ.incrementAndGet()), "evt_" + SEQ.incrementAndGet());
+        sendWebhook(capturedEvent(order.getGatewayOrderId(), "pay_fake_tabclosed" + SEQ.incrementAndGet()), "evt_" + SEQ.incrementAndGet());
 
         assertEquals(PaymentStatus.CAPTURED, payment(order).getStatus());
         assertEquals(BookingOutcome.CONFIRMED, payment(order).getBookingOutcome());
@@ -185,15 +177,13 @@ class PaymentFlowTest {
         OrderResponse order = paymentService.createOrder(order(bookingRef()));
         sendWebhook("""
                 {"event":"payment.failed","payload":{"payment":{"entity":{"id":"pay_fake_declined","order_id":"%s","error_description":"Card declined"}}}}
-                """.formatted(order.gatewayOrderId()), "evt_" + SEQ.incrementAndGet());
+                """.formatted(order.getGatewayOrderId()), "evt_" + SEQ.incrementAndGet());
         assertEquals(PaymentStatus.FAILED, payment(order).getStatus());
 
-        paymentService.verify(verifyRequest(fakeGateway.simulateCheckout(order.gatewayOrderId())));
+        paymentService.verify(verifyRequest(fakeGateway.simulateCheckout(order.getGatewayOrderId())));
 
         assertEquals(PaymentStatus.CAPTURED, payment(order).getStatus());
     }
-
-    // ------------------------------------------------------------ outbox delivery
 
     @Test
     void bookingServiceDownIsRetriedWithBackoffThenDelivered() {
@@ -203,10 +193,10 @@ class PaymentFlowTest {
                 .when(bookingClient).confirm(eq(booking), any());
         OrderResponse order = paymentService.createOrder(order(booking));
 
-        var result = paymentService.verify(verifyRequest(fakeGateway.simulateCheckout(order.gatewayOrderId())));
+        var result = paymentService.verify(verifyRequest(fakeGateway.simulateCheckout(order.getGatewayOrderId())));
 
-        assertEquals(PaymentStatus.CAPTURED, result.status(), "money is captured even though booking-service is down");
-        assertEquals(BookingOutcome.PENDING, result.bookingOutcome());
+        assertEquals(PaymentStatus.CAPTURED, result.getStatus(), "money is captured even though booking-service is down");
+        assertEquals(BookingOutcome.PENDING, result.getBookingOutcome());
         OutboxEvent pending = event(order, OutboxEventType.CONFIRM_BOOKING);
         assertEquals(OutboxStatus.PENDING, pending.getStatus());
         assertEquals(1, pending.getAttempts());
@@ -225,7 +215,7 @@ class PaymentFlowTest {
         doThrow(new DownstreamConflictException("SEATS_LOST_AFTER_PAYMENT", Map.of("refundRequired", "true")))
                 .when(bookingClient).confirm(eq(booking), any());
         OrderResponse order = paymentService.createOrder(order(booking));
-        FakeGateway.CheckoutResult checkout = fakeGateway.simulateCheckout(order.gatewayOrderId());
+        FakeGateway.CheckoutResult checkout = fakeGateway.simulateCheckout(order.getGatewayOrderId());
 
         paymentService.verify(verifyRequest(checkout));
 
@@ -233,32 +223,30 @@ class PaymentFlowTest {
         assertEquals(PaymentStatus.REFUNDED, refunded.getStatus());
         assertEquals(BookingOutcome.REJECTED, refunded.getBookingOutcome());
         assertNotNull(refunded.getRefundId());
-        verify(gateway, times(1)).refund(checkout.razorpayPaymentId(), 975000L, order.paymentRef());
+        verify(gateway, times(1)).refund(checkout.getRazorpayPaymentId(), 975000L, order.getPaymentRef());
 
-        // booking-service later asks again (e.g. its retry job): no second refund.
         RefundRequest again = new RefundRequest();
         again.setBookingRef(booking);
-        again.setPaymentRef(order.paymentRef());
+        again.setPaymentRef(order.getPaymentRef());
         paymentService.requestRefund(again);
         verify(gateway, times(1)).refund(anyString(), anyLong(), anyString());
     }
 
     @Test
     void manyRelayInstancesDeliverEachEventExactlyOnce() throws Exception {
-        // 6 captured payments whose first delivery fails -> 6 PENDING events.
         List<OrderResponse> orders = new ArrayList<>();
         for (int i = 0; i < 6; i++) {
             String booking = bookingRef();
             doThrow(new RemoteServiceException("DOWN", "booking-service")).when(bookingClient).confirm(eq(booking), any());
             OrderResponse order = paymentService.createOrder(order(booking));
-            paymentService.verify(verifyRequest(fakeGateway.simulateCheckout(order.gatewayOrderId())));
+            paymentService.verify(verifyRequest(fakeGateway.simulateCheckout(order.getGatewayOrderId())));
             makeDue(event(order, OutboxEventType.CONFIRM_BOOKING).getId());
             orders.add(order);
         }
         Map<String, AtomicInteger> deliveries = new ConcurrentHashMap<>();
         doAnswer(call -> {
             deliveries.computeIfAbsent(call.getArgument(0), ref -> new AtomicInteger()).incrementAndGet();
-            Thread.sleep(50); // widen the window in which another instance could grab the same event
+            Thread.sleep(50);
             return null;
         }).when(bookingClient).confirm(anyString(), any());
 
@@ -273,12 +261,10 @@ class PaymentFlowTest {
 
         assertTrue(errors.isEmpty(), "unexpected: " + errors);
         for (OrderResponse order : orders) {
-            assertEquals(1, deliveries.get(order.bookingRef()).get(), "event for " + order.bookingRef() + " delivered once");
+            assertEquals(1, deliveries.get(order.getBookingRef()).get(), "event for " + order.getBookingRef() + " delivered once");
             assertEquals(OutboxStatus.DONE, event(order, OutboxEventType.CONFIRM_BOOKING).getStatus());
         }
     }
-
-    // ------------------------------------------------------------ helpers
 
     private static String bookingRef() {
         return "AQ" + String.format("%06d", SEQ.incrementAndGet() % 1_000_000);
@@ -291,7 +277,7 @@ class PaymentFlowTest {
     }
 
     private static VerifyPaymentRequest verifyRequest(FakeGateway.CheckoutResult checkout) {
-        return verifyRequest(checkout.razorpayOrderId(), checkout.razorpayPaymentId(), checkout.razorpaySignature());
+        return verifyRequest(checkout.getRazorpayOrderId(), checkout.getRazorpayPaymentId(), checkout.getRazorpaySignature());
     }
 
     private static VerifyPaymentRequest verifyRequest(String orderId, String paymentId, String signature) {
@@ -314,7 +300,7 @@ class PaymentFlowTest {
     }
 
     private Payment payment(OrderResponse order) {
-        return payments.findByPaymentRef(order.paymentRef()).orElseThrow();
+        return payments.findByPaymentRef(order.getPaymentRef()).orElseThrow();
     }
 
     private OutboxEvent event(OrderResponse order, OutboxEventType type) {

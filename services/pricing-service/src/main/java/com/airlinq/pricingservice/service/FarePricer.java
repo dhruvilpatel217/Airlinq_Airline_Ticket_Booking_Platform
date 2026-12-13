@@ -9,7 +9,6 @@ import org.springframework.stereotype.Component;
 
 import java.time.Instant;
 
-/** Adapts a Fare entity to the entity-agnostic PricingEngine. */
 @Component
 public class FarePricer {
     private final PricingEngine engine;
@@ -20,10 +19,6 @@ public class FarePricer {
         this.loadFactorProvider = loadFactorProvider;
     }
 
-    /**
-     * @param departureUtc pass the stored value for display prices, or the live value from
-     *                     flight-ops-service when the price will be binding (quotes)
-     */
     public PriceBreakdown price(Fare fare, Instant departureUtc, Instant now) {
         return engine.price(new PricingContext(
                 fare.getFlightInstanceId(),

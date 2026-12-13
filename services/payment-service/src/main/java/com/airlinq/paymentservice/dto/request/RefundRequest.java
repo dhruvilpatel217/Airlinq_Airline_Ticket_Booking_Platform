@@ -4,7 +4,6 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
-/** Internal: booking-service asks for the refund of a cancelled, paid booking. */
 @Data
 public class RefundRequest {
     @NotBlank

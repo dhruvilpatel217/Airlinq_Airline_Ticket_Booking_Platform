@@ -4,7 +4,6 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
-/** Exactly what Razorpay checkout returns to the browser's success handler. */
 @Data
 public class VerifyPaymentRequest {
     @NotBlank

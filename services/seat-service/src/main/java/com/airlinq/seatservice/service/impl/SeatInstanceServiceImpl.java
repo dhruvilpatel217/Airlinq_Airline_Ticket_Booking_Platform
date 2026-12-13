@@ -51,11 +51,6 @@ public class SeatInstanceServiceImpl implements SeatInstanceService {
         this.clock = clock;
     }
 
-    /**
-     * Idempotent: a second call (or two concurrent calls) never creates duplicates. The count
-     * check handles the normal re-run; the unique key (flight_instance_id, seat_id) handles the
-     * race where two requests both see 0 and both insert.
-     */
     @Override
     public GenerationResponse generate(GenerateSeatInstancesRequest request) {
         AirlineResponse airline = ownership.approvedOwnerAirline();
@@ -98,7 +93,7 @@ public class SeatInstanceServiceImpl implements SeatInstanceService {
     @Override
     public AvailabilityResponse getAvailability(Long flightInstanceId) {
         Instant now = clock.instant();
-        Map<CabinClass, long[]> counts = new EnumMap<>(CabinClass.class); // [total, available, held, booked, blocked]
+        Map<CabinClass, long[]> counts = new EnumMap<>(CabinClass.class);
         for (SeatInstance seat : seatInstanceRepository.findByFlightInstanceIdOrderByRowNumberAscSeatNumberAsc(flightInstanceId)) {
             long[] c = counts.computeIfAbsent(seat.getCabinClass(), cabin -> new long[5]);
             c[0]++;
@@ -142,7 +137,6 @@ public class SeatInstanceServiceImpl implements SeatInstanceService {
         return afterOwnerTransition(id, airline.getId(), updated, "SEAT_NOT_BLOCKED");
     }
 
-    /** 0 rows updated means either "not yours / not found" (404) or "wrong state" (409). */
     private SeatInstanceResponse afterOwnerTransition(Long id, Long airlineId, int updated, String conflictCode) {
         SeatInstance seat = seatInstanceRepository.findById(id)
                 .filter(found -> found.getAirlineId().equals(airlineId))

@@ -59,7 +59,6 @@ public class GlobalExceptionHandler {
                 "This Idempotency-Key was already used for a different request. Use a new key.", request, null);
     }
 
-    /** A dependency's 409 (e.g. SEATS_UNAVAILABLE) is passed through with its code and details. */
     @ExceptionHandler(DownstreamConflictException.class)
     ResponseEntity<ApiError> downstreamConflict(DownstreamConflictException ex, HttpServletRequest request) {
         return build(HttpStatus.CONFLICT, ex.code(), ex.code(), request, ex.getDetails().isEmpty() ? null : ex.getDetails());

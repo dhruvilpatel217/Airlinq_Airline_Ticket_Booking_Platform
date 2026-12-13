@@ -52,7 +52,6 @@ public class SeatMapServiceImpl implements SeatMapService {
 
     @Override
     public SeatMapResponse create(CreateSeatMapRequest request) {
-        // Remote facts first, outside any transaction.
         AirlineResponse airline = ownership.ownerAirline();
         AircraftResponse aircraft = airlineClient.getAircraftById(request.getAircraftId());
         if (aircraft.getAirline() == null || !airline.getId().equals(aircraft.getAirline().getId())) {
@@ -74,12 +73,12 @@ public class SeatMapServiceImpl implements SeatMapService {
         map.setTotalSeats(seats.size());
         for (GeneratedSeat generated : seats) {
             Seat seat = new Seat();
-            seat.setSeatNumber(generated.seatNumber());
-            seat.setRowNumber(generated.rowNumber());
-            seat.setColumnLetter(generated.columnLetter());
-            seat.setCabinClass(generated.cabinClass());
-            seat.setSeatType(generated.seatType());
-            seat.setExtraLegroom(generated.extraLegroom());
+            seat.setSeatNumber(generated.getSeatNumber());
+            seat.setRowNumber(generated.getRowNumber());
+            seat.setColumnLetter(generated.getColumnLetter());
+            seat.setCabinClass(generated.getCabinClass());
+            seat.setSeatType(generated.getSeatType());
+            seat.setExtraLegroom(generated.isExtraLegroom());
             map.addSeat(seat);
         }
         try {
@@ -101,7 +100,6 @@ public class SeatMapServiceImpl implements SeatMapService {
                 .orElseThrow(() -> new ResourceNotFoundException("SEAT_MAP_NOT_FOUND"));
     }
 
-    /** Only while unused: once seat instances exist, bookings may reference these seats. */
     @Override
     public void delete(Long id) {
         AirlineResponse airline = ownership.ownerAirline();
@@ -113,10 +111,9 @@ public class SeatMapServiceImpl implements SeatMapService {
         });
     }
 
-    /** The layout must produce exactly the seats airline-service says the aircraft has, per cabin. */
     private static void requireMatchesCapacity(List<GeneratedSeat> seats, AircraftResponse aircraft) {
         Map<CabinClass, Long> layout = seats.stream().collect(Collectors.groupingBy(
-                GeneratedSeat::cabinClass, () -> new EnumMap<>(CabinClass.class), Collectors.counting()));
+                GeneratedSeat::getCabinClass, () -> new EnumMap<>(CabinClass.class), Collectors.counting()));
         Map<CabinClass, Long> expected = new EnumMap<>(CabinClass.class);
         if (aircraft.getCapacities() != null) {
             aircraft.getCapacities().stream()

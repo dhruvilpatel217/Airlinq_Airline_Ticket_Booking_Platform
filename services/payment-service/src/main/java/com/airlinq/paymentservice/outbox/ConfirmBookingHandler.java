@@ -11,14 +11,6 @@ import com.airlinq.paymentservice.service.PaymentStateStore;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 
-/**
- * Tells booking-service the money is captured.
- *  200                          -> outcome CONFIRMED
- *  409 + refundRequired = true  -> outcome REJECTED, queue a refund (booking can't take the money)
- *  404 / other 409              -> permanent (dead-letter, needs a human)
- *  5xx / timeout                -> thrown as-is: the relay retries with backoff
- * Safe to repeat: booking-service treats a repeated confirm with the same paymentRef as a no-op.
- */
 @Component
 public class ConfirmBookingHandler implements OutboxHandler {
     private final BookingClient bookingClient;

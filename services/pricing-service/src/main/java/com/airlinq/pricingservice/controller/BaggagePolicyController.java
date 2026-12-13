@@ -7,7 +7,6 @@ import jakarta.validation.Valid;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
-/** A fare has exactly one baggage policy, so it is modelled as a sub-resource of the fare. */
 @RestController
 @RequestMapping("/api/fares/{fareId}/baggage-policy")
 public class BaggagePolicyController {

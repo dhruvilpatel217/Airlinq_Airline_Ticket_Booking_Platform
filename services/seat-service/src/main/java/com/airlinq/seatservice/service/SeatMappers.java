@@ -24,18 +24,40 @@ public final class SeatMappers {
         List<SeatMapResponse.CabinCount> cabins = counts.entrySet().stream()
                 .map(entry -> new SeatMapResponse.CabinCount(entry.getKey(), entry.getValue())).toList();
         List<SeatResponse> seats = map.getSeats().stream().map(SeatMappers::toResponse).toList();
-        return new SeatMapResponse(map.getId(), map.getAirlineId(), map.getAircraftId(), map.getName(),
-                map.getTotalSeats(), cabins, seats, map.getCreatedAt());
+        return SeatMapResponse.builder()
+                .id(map.getId())
+                .airlineId(map.getAirlineId())
+                .aircraftId(map.getAircraftId())
+                .name(map.getName())
+                .totalSeats(map.getTotalSeats())
+                .cabins(cabins)
+                .seats(seats)
+                .createdAt(map.getCreatedAt())
+                .build();
     }
 
     public static SeatResponse toResponse(Seat seat) {
-        return new SeatResponse(seat.getId(), seat.getSeatNumber(), seat.getRowNumber(), seat.getColumnLetter(),
-                seat.getCabinClass(), seat.getSeatType(), seat.isExtraLegroom());
+        return SeatResponse.builder()
+                .id(seat.getId())
+                .seatNumber(seat.getSeatNumber())
+                .rowNumber(seat.getRowNumber())
+                .columnLetter(seat.getColumnLetter())
+                .cabinClass(seat.getCabinClass())
+                .seatType(seat.getSeatType())
+                .extraLegroom(seat.isExtraLegroom())
+                .build();
     }
 
     public static SeatInstanceResponse toResponse(SeatInstance seat, Instant now) {
-        return new SeatInstanceResponse(seat.getId(), seat.getFlightInstanceId(), seat.getSeatNumber(),
-                seat.getRowNumber(), seat.getCabinClass(), seat.getSeatType(), seat.isExtraLegroom(),
-                seat.effectiveStatus(now));
+        return SeatInstanceResponse.builder()
+                .id(seat.getId())
+                .flightInstanceId(seat.getFlightInstanceId())
+                .seatNumber(seat.getSeatNumber())
+                .rowNumber(seat.getRowNumber())
+                .cabinClass(seat.getCabinClass())
+                .seatType(seat.getSeatType())
+                .extraLegroom(seat.isExtraLegroom())
+                .status(seat.effectiveStatus(now))
+                .build();
     }
 }

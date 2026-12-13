@@ -9,11 +9,6 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * The physical seat layout of one aircraft. Immutable once flight instances use it:
- * changing a layout under sold seats would orphan bookings. To change it, delete (only
- * allowed while unused) and recreate.
- */
 @Entity
 @Table(name = "seat_maps",
         uniqueConstraints = @UniqueConstraint(name = "uk_seat_map_aircraft", columnNames = "aircraft_id"),

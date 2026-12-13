@@ -51,23 +51,6 @@ import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
-/**
- * Orchestrated booking saga (booking-service is the orchestrator):
- *
- * <pre>
- *  1. replay?       same Idempotency-Key seen before -> return that booking, do nothing else
- *  2. validate      quote (pricing), flight (flight-ops), seats in cabin (seat-service)  - no DB tx open
- *  3. INITIATED     insert booking; the unique (user_id, idempotency_key) claims the key
- *  4. hold seats    seat-service, all-or-nothing
- *       ok           -> PAYMENT_PENDING (deadline = min(payment window, hold expiry))
- *       409          -> FAILED, nothing to undo (definitive "no")
- *       timeout/5xx  -> FAILED + compensate: release(bookingRef) (the hold may or may not exist)
- *  5. payment       -> BookingConfirmationService.confirm (called by payment-service)
- * </pre>
- *
- * A crash between steps 3 and 4 leaves an INITIATED booking; BookingMaintenanceJobs fails it
- * and releases its seats. Seat holds also expire on their own, so the worst case is self-healing.
- */
 @Service
 public class BookingServiceImpl implements BookingService {
     private static final Pattern IDEMPOTENCY_KEY = Pattern.compile("^[A-Za-z0-9_-]{8,64}$");
@@ -103,6 +86,7 @@ public class BookingServiceImpl implements BookingService {
         this.clock = clock;
     }
 
+    // no @Transactional: remote calls must stay outside DB transactions
     @Override
     public CreateResult create(String idempotencyKey, CreateBookingRequest request) {
         Long userId = currentUser.requireId();
@@ -111,13 +95,11 @@ public class BookingServiceImpl implements BookingService {
         }
         String fingerprint = RequestFingerprint.of(request);
 
-        // 1. Replay of a request we have already accepted.
         Optional<Booking> previous = repository.findWithPassengersByUserIdAndIdempotencyKey(userId, idempotencyKey);
         if (previous.isPresent()) return replay(previous.get(), fingerprint);
 
-        // 2. Validate against the other services (no transaction is open during these calls).
         List<CreateBookingRequest.Passenger> passengers = request.getPassengers();
-        if (passengers.size() > properties.maxPassengers()) throw new IllegalArgumentException("TOO_MANY_PASSENGERS");
+        if (passengers.size() > properties.getMaxPassengers()) throw new IllegalArgumentException("TOO_MANY_PASSENGERS");
         List<Long> seatIds = passengers.stream().map(CreateBookingRequest.Passenger::getSeatInstanceId).toList();
         if (new HashSet<>(seatIds).size() != seatIds.size()) throw new IllegalArgumentException("DUPLICATE_SEAT_IN_REQUEST");
 
@@ -136,7 +118,6 @@ public class BookingServiceImpl implements BookingService {
 
         Map<Long, SeatInstanceResponse> seats = requireSeatsInCabin(flight.getId(), quote.getCabinClass(), seatIds);
 
-        // 3. Persist INITIATED. This claims the idempotency key: a concurrent duplicate loses here.
         Booking booking;
         try {
             booking = insertInitiated(userId, idempotencyKey, fingerprint, request, quote, flight, types, seats);
@@ -144,20 +125,19 @@ public class BookingServiceImpl implements BookingService {
             return replay(duplicate.winner, fingerprint);
         }
 
-        // 4. Hold the seats.
         try {
             SeatCommands.HoldResult hold = seatClient.hold(
                     new SeatCommands.Hold(flight.getId(), seatIds, booking.getBookingRef(), userId));
-            Instant paymentDeadline = now.plus(properties.paymentWindow());
-            if (hold.heldUntil() != null && hold.heldUntil().isBefore(paymentDeadline)) paymentDeadline = hold.heldUntil();
+            Instant paymentDeadline = now.plus(properties.getPaymentWindow());
+            if (hold.getHeldUntil() != null && hold.getHeldUntil().isBefore(paymentDeadline)) paymentDeadline = hold.getHeldUntil();
             stateStore.markPaymentPending(booking.getId(), paymentDeadline);
         } catch (DownstreamConflictException | IllegalArgumentException definitiveNo) {
-            // seat-service said no; its hold is all-or-nothing, so nothing is held: no compensation.
+            // the hold is all-or-nothing, so there is nothing to compensate
             stateStore.markFailed(booking.getId(), EnumSet.of(BookingStatus.INITIATED), definitiveNo.getMessage(),
                     false, SeatSyncAction.NONE);
             throw definitiveNo;
         } catch (RuntimeException unknownOutcome) {
-            // Timeout / 5xx: the hold may have succeeded. Record the intent to release FIRST, then try.
+            // timeout/5xx = unknown outcome: save the release intent, then try it
             stateStore.markFailed(booking.getId(), EnumSet.of(BookingStatus.INITIATED), "SEAT_HOLD_FAILED",
                     false, SeatSyncAction.RELEASE);
             seatSync.execute(booking.getId(), booking.getBookingRef(), SeatSyncAction.RELEASE);
@@ -182,16 +162,12 @@ public class BookingServiceImpl implements BookingService {
                 .totalPages(bookings.getTotalPages()).last(bookings.isLast()).build();
     }
 
-    /**
-     * Status change and "seats still to free" are written in ONE update, then seat-service is
-     * called. If that call fails, the flag stays set and the maintenance job retries it.
-     */
     @Override
     public BookingResponse cancel(String bookingRef) {
         Booking booking = ownBooking(bookingRef);
         switch (booking.getStatus()) {
             case CANCELLED -> {
-                return BookingMapper.toResponse(booking); // idempotent
+                return BookingMapper.toResponse(booking);
             }
             case INITIATED, PAYMENT_PENDING -> {
                 if (!stateStore.markCancelled(booking.getId(), EnumSet.of(BookingStatus.INITIATED, BookingStatus.PAYMENT_PENDING),
@@ -201,7 +177,7 @@ public class BookingServiceImpl implements BookingService {
                 seatSync.execute(booking.getId(), booking.getBookingRef(), SeatSyncAction.RELEASE);
             }
             case CONFIRMED -> {
-                if (!clock.instant().isBefore(booking.getDepartureUtc().minus(properties.cancellationCutoff()))) {
+                if (!clock.instant().isBefore(booking.getDepartureUtc().minus(properties.getCancellationCutoff()))) {
                     throw new IllegalStateException("CANCELLATION_WINDOW_CLOSED");
                 }
                 if (!stateStore.markCancelled(booking.getId(), EnumSet.of(BookingStatus.CONFIRMED), true, SeatSyncAction.CANCEL)) {
@@ -215,22 +191,19 @@ public class BookingServiceImpl implements BookingService {
         return load(booking.getId());
     }
 
-    // ---------------------------------------------------------------- helpers
-
     private CreateResult replay(Booking existing, String fingerprint) {
         if (!existing.getRequestHash().equals(fingerprint)) throw new IdempotencyKeyMismatchException();
         return new CreateResult(false, BookingMapper.toResponse(existing));
     }
 
-    /** Fail fast with a precise error; the hold itself is still the authority on availability. */
     private Map<Long, SeatInstanceResponse> requireSeatsInCabin(Long flightInstanceId, String cabinClass, List<Long> seatIds) {
         Map<Long, SeatInstanceResponse> cabinSeats = seatClient.getSeats(flightInstanceId, cabinClass).stream()
-                .collect(Collectors.toMap(SeatInstanceResponse::id, Function.identity()));
+                .collect(Collectors.toMap(SeatInstanceResponse::getId, Function.identity()));
         Map<String, String> unavailable = new LinkedHashMap<>();
         for (Long id : seatIds) {
             SeatInstanceResponse seat = cabinSeats.get(id);
             if (seat == null) throw new IllegalArgumentException("SEAT_NOT_IN_QUOTED_CABIN");
-            if (!"AVAILABLE".equalsIgnoreCase(seat.status())) unavailable.put(String.valueOf(id), seat.seatNumber() + ":" + seat.status());
+            if (!"AVAILABLE".equalsIgnoreCase(seat.getStatus())) unavailable.put(String.valueOf(id), seat.getSeatNumber() + ":" + seat.getStatus());
         }
         if (!unavailable.isEmpty()) throw new DownstreamConflictException("SEATS_UNAVAILABLE", unavailable);
         return cabinSeats;
@@ -268,14 +241,13 @@ public class BookingServiceImpl implements BookingService {
                 passenger.setGender(p.getGender());
                 passenger.setPassengerType(types.get(i));
                 passenger.setSeatInstanceId(p.getSeatInstanceId());
-                passenger.setSeatNumber(seats.get(p.getSeatInstanceId()).seatNumber());
+                passenger.setSeatNumber(seats.get(p.getSeatInstanceId()).getSeatNumber());
                 booking.addPassenger(passenger);
             }
             try {
                 return repository.saveAndFlush(booking);
             } catch (DataIntegrityViolationException violation) {
-                // Either a concurrent duplicate claimed the idempotency key (InnoDB made us wait for
-                // its commit, so it is visible now), or the random booking ref collided: retry.
+                // a concurrent duplicate claimed the key, or the booking ref collided
                 Optional<Booking> winner = repository.findWithPassengersByUserIdAndIdempotencyKey(userId, key);
                 if (winner.isPresent()) throw new DuplicateSubmission(winner.get());
             }

@@ -1,26 +1,21 @@
 package com.airlinq.pricingservice.pricing;
 
+import lombok.AllArgsConstructor;
+import lombok.Getter;
+
 import java.math.BigDecimal;
 import java.util.List;
 
-/**
- * Per-passenger result of the pricing engine.
- *
- * Invariant: {@code total} is the exact sum of {@code lines}. Every line is rounded first and
- * the total is the sum of the rounded lines, so the receipt always adds up to the cent.
- *
- * @param appliedMultiplier the multiplier actually used, after the floor/ceiling clamp
- * @param appliedRules      every rule that proposed a multiplier (before clamping)
- */
-public record PriceBreakdown(
-        BigDecimal baseFare,
-        BigDecimal appliedMultiplier,
-        boolean capped,
-        BigDecimal adjustedFare,
-        BigDecimal taxes,
-        BigDecimal fees,
-        BigDecimal total,
-        List<PriceLine> lines,
-        List<Multiplier> appliedRules
-) {
+@Getter
+@AllArgsConstructor
+public class PriceBreakdown {
+    private final BigDecimal baseFare;
+    private final BigDecimal appliedMultiplier;
+    private final boolean capped;
+    private final BigDecimal adjustedFare;
+    private final BigDecimal taxes;
+    private final BigDecimal fees;
+    private final BigDecimal total;
+    private final List<PriceLine> lines;
+    private final List<Multiplier> appliedRules;
 }

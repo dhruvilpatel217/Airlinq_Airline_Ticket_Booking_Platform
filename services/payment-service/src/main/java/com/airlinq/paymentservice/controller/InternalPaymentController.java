@@ -7,7 +7,6 @@ import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 
-/** booking-service only (cancellation refunds); not routed by the gateway. */
 @RestController
 @RequestMapping("/internal/payments")
 public class InternalPaymentController {

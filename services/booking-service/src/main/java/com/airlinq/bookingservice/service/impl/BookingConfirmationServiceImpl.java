@@ -21,19 +21,6 @@ import org.springframework.stereotype.Service;
 import java.util.EnumSet;
 import java.util.List;
 
-/**
- * Final saga step, triggered by payment-service once money is captured.
- *
- * Three actors can touch a booking at the same time: this confirm, the expiry job, and a user
- * cancel. Order of operations makes every interleaving safe:
- *
- *  1. Seats first (seat-service confirm, HELD -> BOOKED). If the hold was lost because the
- *     booking expired and its seats were released, try to RE-HOLD them (late payment). If
- *     someone else took them, the booking FAILS with refundRequired = true.
- *  2. Then the booking: conditional UPDATE to CONFIRMED from PAYMENT_PENDING or EXPIRED.
- *     If that matches 0 rows, re-read: already CONFIRMED by this payment = idempotent success;
- *     cancelled meanwhile = give the seats back (CANCEL) and require a refund.
- */
 @Service
 public class BookingConfirmationServiceImpl implements BookingConfirmationService {
     private static final EnumSet<BookingStatus> CONFIRMABLE = EnumSet.of(BookingStatus.PAYMENT_PENDING, BookingStatus.EXPIRED);
@@ -75,8 +62,7 @@ public class BookingConfirmationServiceImpl implements BookingConfirmationServic
         if (!stateStore.markConfirmed(booking.getId(), request.getPaymentId())) {
             Booking current = find(bookingRef);
             if (current.getStatus() == BookingStatus.CONFIRMED) return sameOrSecondPayment(current, request.getPaymentId());
-            // Cancelled (or failed) while the payment was in flight: our seats are now BOOKED for a
-            // dead booking. Record the intent, give them back, and ask for a refund.
+            // cancelled while the payment was in flight: give seats back, refund
             stateStore.setSeatSyncAndRequireRefund(current.getId(), SeatSyncAction.CANCEL);
             seatSync.execute(current.getId(), current.getBookingRef(), SeatSyncAction.CANCEL);
             throw new RefundRequiredException("BOOKING_NOT_CONFIRMABLE_" + current.getStatus());
@@ -84,7 +70,6 @@ public class BookingConfirmationServiceImpl implements BookingConfirmationServic
         return BookingMapper.toResponse(find(bookingRef));
     }
 
-    /** @return false only if the seats now belong to someone else. Timeouts propagate (payment retries). */
     private boolean secureSeats(Booking booking) {
         List<Long> seatIds = booking.seatInstanceIds();
         SeatCommands.Confirm confirm = new SeatCommands.Confirm(booking.getBookingRef(), seatIds);
@@ -93,7 +78,6 @@ public class BookingConfirmationServiceImpl implements BookingConfirmationServic
             return true;
         } catch (DownstreamConflictException holdLost) {
             try {
-                // Late payment: our hold was released. Same ref + same user -> re-take the seats if still free.
                 seatClient.hold(new SeatCommands.Hold(booking.getFlightInstanceId(), seatIds,
                         booking.getBookingRef(), booking.getUserId()));
                 seatClient.confirm(confirm);

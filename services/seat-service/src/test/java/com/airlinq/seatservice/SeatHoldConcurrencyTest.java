@@ -33,12 +33,6 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/**
- * Proves the hold protocol against a REAL MySQL/InnoDB (row locks, isolation, deadlock
- * detection), which no mock can do. Uses a throwaway database that is created and dropped.
- *
- * Runs only when DB_PASSWORD is set, so a machine without MySQL simply skips it.
- */
 @EnabledIfEnvironmentVariable(named = "DB_PASSWORD", matches = ".+")
 @SpringBootTest(properties = {
         "eureka.client.enabled=false",
@@ -91,7 +85,6 @@ class SeatHoldConcurrencyTest {
         long flight = FLIGHT_IDS.incrementAndGet();
         List<SeatInstance> seats = seed(flight, 4);
         long a = seats.get(0).getId(), b = seats.get(1).getId(), c = seats.get(2).getId(), d = seats.get(3).getId();
-        // Requests deliberately list seats in conflicting orders.
         List<List<Long>> patterns = List.of(List.of(a, b, c), List.of(c, b, a), List.of(d, b), List.of(c, d), List.of(b, a));
         String deadlocksBefore = latestDeadlock();
 
@@ -118,14 +111,10 @@ class SeatHoldConcurrencyTest {
 
         Map<Long, String> ownerOfSeat = new HashMap<>();
         repository.findAllById(List.of(a, b, c, d)).forEach(seat -> ownerOfSeat.put(seat.getId(), seat.getHoldRef()));
-        // All-or-nothing: every winner holds ALL its seats...
         succeeded.forEach((ref, wanted) -> wanted.forEach(id -> assertEquals(ref, ownerOfSeat.get(id))));
-        // ...and no loser holds ANY seat (rollback undid partial claims).
         assertTrue(ownerOfSeat.values().stream().filter(java.util.Objects::nonNull).noneMatch(failed::contains));
-        // No seat is claimed by two winners.
         Set<Long> claimed = new HashSet<>();
         succeeded.values().forEach(wanted -> wanted.forEach(id -> assertTrue(claimed.add(id), "seat " + id + " held twice")));
-        // Sorted lock order: InnoDB reported no new deadlock.
         assertEquals(deadlocksBefore, latestDeadlock(), "a deadlock was detected during the race");
     }
 
@@ -157,7 +146,7 @@ class SeatHoldConcurrencyTest {
                 ConfirmSeatsRequest request = new ConfirmSeatsRequest();
                 request.setHoldRef(ref);
                 request.setSeatInstanceIds(ids);
-                totalAffected.addAndGet(holdService.confirm(request).affectedSeats());
+                totalAffected.addAndGet(holdService.confirm(request).getAffectedSeats());
                 ok.incrementAndGet();
             } catch (Throwable other) {
                 unexpected.add(other);
@@ -170,13 +159,10 @@ class SeatHoldConcurrencyTest {
         repository.findAllById(ids).forEach(seat -> assertEquals(SeatStatus.BOOKED, seat.getStatus()));
     }
 
-    // ------------------------------------------------------------------ helpers
-
     private interface Task {
         void run(int index) throws Exception;
     }
 
-    /** Starts all threads at the same instant to maximise contention. */
     private static void race(int threads, Task task) throws InterruptedException {
         ExecutorService pool = Executors.newFixedThreadPool(threads);
         CountDownLatch ready = new CountDownLatch(threads);
@@ -190,7 +176,6 @@ class SeatHoldConcurrencyTest {
                     start.await();
                     task.run(index);
                 } catch (Exception ignored) {
-                    // each task records its own outcome
                 } finally {
                     done.countDown();
                 }
@@ -228,7 +213,6 @@ class SeatHoldConcurrencyTest {
         return request;
     }
 
-    /** The "LATEST DETECTED DEADLOCK" section of InnoDB status (empty if none ever happened). */
     private String latestDeadlock() {
         String status = jdbc.queryForObject("SHOW ENGINE INNODB STATUS", (rs, row) -> rs.getString("Status"));
         if (status == null) return "";

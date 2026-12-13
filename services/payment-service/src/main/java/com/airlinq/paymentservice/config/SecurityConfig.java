@@ -9,11 +9,6 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
-/**
- * - /api/payments/webhook: no user identity; authenticated by Razorpay's HMAC signature instead.
- * - /internal/**: booking-service only (refund requests); not routed by the gateway.
- * - everything else: gateway JWT -> X-User-* headers.
- */
 @Configuration
 @EnableMethodSecurity
 public class SecurityConfig {

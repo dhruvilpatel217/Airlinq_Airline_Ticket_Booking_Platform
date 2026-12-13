@@ -3,7 +3,6 @@ package com.airlinq.pricingservice.pricing;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 
-/** Single place that decides how money is rounded. Never use double for money. */
 public final class Money {
     public static final int SCALE = 2;
     public static final RoundingMode ROUNDING = RoundingMode.HALF_UP;

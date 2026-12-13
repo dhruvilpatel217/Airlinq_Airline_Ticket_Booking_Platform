@@ -8,7 +8,6 @@ import org.springframework.scheduling.annotation.SchedulingConfigurer;
 import org.springframework.scheduling.config.ScheduledTaskRegistrar;
 import org.springframework.stereotype.Component;
 
-/** Polls the outbox on a fixed delay. Disabled in tests, which drive OutboxRelay directly. */
 @Component
 @ConditionalOnProperty(prefix = "payment.outbox", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class OutboxScheduler implements SchedulingConfigurer {
@@ -30,6 +29,6 @@ public class OutboxScheduler implements SchedulingConfigurer {
             } catch (RuntimeException failure) {
                 log.error("Outbox relay run failed; will retry next tick", failure);
             }
-        }, properties.outbox().interval());
+        }, properties.getOutbox().getInterval());
     }
 }

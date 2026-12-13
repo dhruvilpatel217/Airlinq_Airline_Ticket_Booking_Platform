@@ -4,11 +4,6 @@ import org.springframework.stereotype.Component;
 
 import java.security.SecureRandom;
 
-/**
- * PNR-style reference: "AQ" + 6 characters from an alphabet without look-alikes (no 0/O, 1/I/L).
- * 30^6 = 729M combinations, so collisions are rare; the unique key catches the rest and the
- * caller retries with a new reference.
- */
 @Component
 public class BookingRefGenerator {
     private static final char[] ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ2345679".toCharArray();

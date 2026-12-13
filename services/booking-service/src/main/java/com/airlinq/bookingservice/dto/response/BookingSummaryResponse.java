@@ -1,12 +1,26 @@
 package com.airlinq.bookingservice.dto.response;
 
 import com.airlinq.bookingservice.enums.BookingStatus;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 
-/** List view: no passengers, so a page of bookings is one query (no N+1, no collection paging). */
-public record BookingSummaryResponse(String bookingRef, BookingStatus status, String flightNumber, Instant departureUtc,
-                                     String cabinClass, BigDecimal totalAmount, String currency,
-                                     Integer passengerCount, Instant createdAt) {
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class BookingSummaryResponse {
+    private String bookingRef;
+    private BookingStatus status;
+    private String flightNumber;
+    private Instant departureUtc;
+    private String cabinClass;
+    private BigDecimal totalAmount;
+    private String currency;
+    private Integer passengerCount;
+    private Instant createdAt;
 }

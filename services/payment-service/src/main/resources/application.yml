@@ -29,9 +29,7 @@ spring:
             readTimeout: 5000
 
 payment:
-  # razorpay = real Razorpay (test or live keys). fake = local gateway for development without
-  # a Razorpay account (adds a dev checkout endpoint). NEVER run "fake" in production.
-  gateway: ${PAYMENT_GATEWAY:fake}
+  gateway: ${PAYMENT_GATEWAY:fake}    # fake | razorpay
   razorpay:
     key-id: ${RAZORPAY_KEY_ID:}
     key-secret: ${RAZORPAY_KEY_SECRET:}
@@ -39,11 +37,11 @@ payment:
     base-url: https://api.razorpay.com/v1
   outbox:
     enabled: true
-    interval: 5s                # how often the relay looks for due events
+    interval: 5s
     batch-size: 20
-    max-attempts: 12            # then the event is DEAD (needs manual attention)
-    lease: 30s                  # a claimed event is invisible to other instances for this long
-    base-backoff: 5s            # retry delay = base * 2^(attempt-1), capped at max-backoff
+    max-attempts: 12
+    lease: 30s
+    base-backoff: 5s
     max-backoff: 10m
 
 eureka:

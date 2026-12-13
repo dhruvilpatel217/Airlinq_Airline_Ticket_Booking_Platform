@@ -1,7 +1,20 @@
 package com.airlinq.bookingservice.client.dto;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
 
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
 @JsonIgnoreProperties(ignoreUnknown = true)
-public record SeatInstanceResponse(Long id, Long flightInstanceId, String seatNumber, String cabinClass, String status) {
+public class SeatInstanceResponse {
+    private Long id;
+    private Long flightInstanceId;
+    private String seatNumber;
+    private String cabinClass;
+    private String status;
 }

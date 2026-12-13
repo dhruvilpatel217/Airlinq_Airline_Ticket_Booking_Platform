@@ -70,7 +70,6 @@ public class GlobalExceptionHandler {
                 "The hold expired and at least one seat was taken. Nothing was confirmed.", request, null);
     }
 
-    /** Lock wait timeout / deadlock victim: safe for the client to retry. */
     @ExceptionHandler(PessimisticLockingFailureException.class)
     ResponseEntity<ApiError> lockFailure(PessimisticLockingFailureException ex, HttpServletRequest request) {
         return build(HttpStatus.CONFLICT, "SEAT_LOCK_CONTENTION", "Seat is being updated concurrently. Retry.", request, null);

@@ -13,18 +13,6 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 
-/**
- * SYSTEM_ADMIN accounts can't be created through signup (by design), so a brand-new environment
- * (fresh Docker MySQL, CI) would have no admin at all. This creates ONE admin at startup from
- * environment variables:
- *
- *   ADMIN_BOOTSTRAP_EMAIL, ADMIN_BOOTSTRAP_USERNAME, ADMIN_BOOTSTRAP_PASSWORD
- *
- * Rules: does nothing unless all three are set; never modifies an existing account (if the
- * email or username already exists it only logs and skips); safe to run on every startup and on
- * several instances at once (the unique keys on email/username make a concurrent second insert fail
- * harmlessly).
- */
 @Component
 public class AdminBootstrap {
     private static final Logger log = LoggerFactory.getLogger(AdminBootstrap.class);

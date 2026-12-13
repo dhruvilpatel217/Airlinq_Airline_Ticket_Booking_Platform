@@ -8,7 +8,6 @@ import com.airlinq.seatservice.enums.CabinClass;
 
 import java.util.List;
 
-/** Generation and read/owner operations on seat instances. Hold/confirm live in SeatHoldService. */
 public interface SeatInstanceService {
     GenerationResponse generate(GenerateSeatInstancesRequest request);
 

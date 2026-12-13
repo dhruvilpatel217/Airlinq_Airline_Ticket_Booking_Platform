@@ -13,10 +13,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Map;
 
-/**
- * Razorpay adapter over its REST API (no SDK): orders, refunds, and signature checks.
- * Test-mode keys (rzp_test_...) work exactly like live keys, without moving real money.
- */
 @Component
 @ConditionalOnProperty(prefix = "payment", name = "gateway", havingValue = "razorpay")
 public class RazorpayGateway implements PaymentGateway {
@@ -24,11 +20,11 @@ public class RazorpayGateway implements PaymentGateway {
     private final RestClient http;
 
     public RazorpayGateway(PaymentProperties properties) {
-        this.config = properties.razorpay();
+        this.config = properties.getRazorpay();
         String basic = Base64.getEncoder().encodeToString(
-                (config.keyId() + ":" + config.keySecret()).getBytes(StandardCharsets.UTF_8));
+                (config.getKeyId() + ":" + config.getKeySecret()).getBytes(StandardCharsets.UTF_8));
         this.http = RestClient.builder()
-                .baseUrl(config.baseUrl())
+                .baseUrl(config.getBaseUrl())
                 .defaultHeader(HttpHeaders.AUTHORIZATION, "Basic " + basic)
                 .build();
     }
@@ -40,7 +36,7 @@ public class RazorpayGateway implements PaymentGateway {
 
     @Override
     public String publicKeyId() {
-        return config.keyId();
+        return config.getKeyId();
     }
 
     @Override
@@ -54,12 +50,12 @@ public class RazorpayGateway implements PaymentGateway {
 
     @Override
     public boolean isValidPaymentSignature(String orderId, String paymentId, String signature) {
-        return HmacSigner.matches(config.keySecret(), (orderId + "|" + paymentId).getBytes(StandardCharsets.UTF_8), signature);
+        return HmacSigner.matches(config.getKeySecret(), (orderId + "|" + paymentId).getBytes(StandardCharsets.UTF_8), signature);
     }
 
     @Override
     public boolean isValidWebhookSignature(byte[] rawBody, String signature) {
-        return HmacSigner.matches(config.webhookSecret(), rawBody, signature);
+        return HmacSigner.matches(config.getWebhookSecret(), rawBody, signature);
     }
 
     @Override
@@ -72,7 +68,7 @@ public class RazorpayGateway implements PaymentGateway {
                     .retrieve().body(Map.class);
             return new GatewayRefund(String.valueOf(refund.get("id")), "processed".equals(refund.get("status")));
         } catch (RestClientResponseException rejected) {
-            // A retry after a lost response: Razorpay says it's already refunded. That's success.
+            // retry after a lost response: "already refunded" counts as success
             if (rejected.getStatusCode().is4xxClientError()
                     && rejected.getResponseBodyAsString().toLowerCase().contains("refunded")) {
                 return new GatewayRefund(null, true);
@@ -99,7 +95,7 @@ public class RazorpayGateway implements PaymentGateway {
     }
 
     private void requireConfigured() {
-        if (config.keyId().isBlank() || config.keySecret().isBlank()) {
+        if (config.getKeyId().isBlank() || config.getKeySecret().isBlank()) {
             throw new PaymentGatewayException("PAYMENT_GATEWAY_NOT_CONFIGURED", false);
         }
     }

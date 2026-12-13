@@ -1,21 +1,24 @@
 package com.airlinq.seatservice.config;
 
+import lombok.Getter;
+import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.boot.context.properties.bind.DefaultValue;
 
 import java.time.Duration;
 
-/** Bound from the {@code seat.*} block in application.yml. */
+@Getter
+@Setter
 @ConfigurationProperties(prefix = "seat")
-public record SeatProperties(
-        @DefaultValue("10m") Duration holdTtl,
-        @DefaultValue("9") int maxSeatsPerHold,
-        @DefaultValue Sweeper sweeper
-) {
-    public record Sweeper(
-            @DefaultValue("true") boolean enabled,
-            @DefaultValue("60s") Duration interval,
-            @DefaultValue("5m") Duration grace
-    ) {
+public class SeatProperties {
+    private Duration holdTtl = Duration.ofMinutes(10);
+    private int maxSeatsPerHold = 9;
+    private Sweeper sweeper = new Sweeper();
+
+    @Getter
+    @Setter
+    public static class Sweeper {
+        private boolean enabled = true;
+        private Duration interval = Duration.ofSeconds(60);
+        private Duration grace = Duration.ofMinutes(5);
     }
 }

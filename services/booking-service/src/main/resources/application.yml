@@ -35,10 +35,10 @@ spring:
             readTimeout: 3000
 
 booking:
-  payment-window: 10m           # customer must pay within this time after seats are held
+  payment-window: 10m
   max-passengers: 9
-  stale-initiated-after: 2m     # INITIATED this long = the creating request died mid-saga
-  cancellation-cutoff: 2h       # confirmed bookings can be cancelled until this long before departure
+  stale-initiated-after: 2m
+  cancellation-cutoff: 2h
   jobs:
     enabled: true
     interval: 30s

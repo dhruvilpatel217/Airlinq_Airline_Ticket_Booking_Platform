@@ -8,7 +8,6 @@ import lombok.Data;
 public class CreateQuoteRequest {
     @NotNull
     private Long fareId;
-    /** Upper bound comes from pricing.max-passengers-per-quote and is checked in the service. */
     @NotNull
     @Min(1)
     private Integer passengerCount;

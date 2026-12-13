@@ -16,12 +16,6 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
-/**
- * State transitions are conditional UPDATEs ("... WHERE status IN :from"). The returned row count
- * says whether THIS caller performed the transition. Payment confirmation, the expiry job and a
- * user cancel can race on the same booking; exactly one of them wins, the others see 0 rows and
- * re-read the booking to decide what to do.
- */
 public interface BookingRepository extends JpaRepository<Booking, Long> {
 
     @EntityGraph(attributePaths = "passengers")
@@ -41,7 +35,6 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
 
     List<Booking> findBySeatSyncActionNot(SeatSyncAction action, Pageable pageable);
 
-    /** Paid bookings that owe a refund which payment-service has not accepted yet. */
     List<Booking> findByRefundRequiredTrueAndRefundRequestedAtIsNullAndPaymentIdIsNotNull(Pageable pageable);
 
     @Modifying(flushAutomatically = true, clearAutomatically = true)
@@ -69,7 +62,6 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
                    @Param("refundRequired") boolean refundRequired, @Param("seatSync") SeatSyncAction seatSync,
                    @Param("now") Instant now, @Param("to") BookingStatus to);
 
-    /** Only if still unpaid AND really past the deadline (guards against a stale read by the job). */
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("""
             UPDATE Booking b SET b.status = :to, b.seatSyncAction = :seatSync, b.updatedAt = :now, b.version = b.version + 1
@@ -98,7 +90,6 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
                       @Param("refundRequired") boolean refundRequired, @Param("seatSync") SeatSyncAction seatSync,
                       @Param("now") Instant now, @Param("to") BookingStatus to);
 
-    /** Seats must be given back AND the captured money returned (payment hit a dead booking). */
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("""
             UPDATE Booking b SET b.seatSyncAction = :action, b.refundRequired = true,
@@ -107,7 +98,6 @@ public interface BookingRepository extends JpaRepository<Booking, Long> {
             """)
     int setSeatSyncAndRequireRefund(@Param("id") Long id, @Param("action") SeatSyncAction action, @Param("now") Instant now);
 
-    /** Clears only the action that was actually executed (a newer one set meanwhile survives). */
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("""
             UPDATE Booking b SET b.seatSyncAction = :none, b.updatedAt = :now, b.version = b.version + 1

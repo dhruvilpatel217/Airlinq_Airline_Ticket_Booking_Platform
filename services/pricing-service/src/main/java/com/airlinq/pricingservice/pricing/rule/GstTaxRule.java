@@ -11,7 +11,6 @@ import org.springframework.stereotype.Component;
 import java.math.BigDecimal;
 import java.util.Optional;
 
-/** GST on the adjusted fare: one rate for economy, a higher one for premium cabins. */
 @Component
 @Order(1)
 public class GstTaxRule implements ChargeRule {
@@ -23,7 +22,7 @@ public class GstTaxRule implements ChargeRule {
 
     @Override
     public Optional<PriceLine> charge(PricingContext context, BigDecimal adjustedFare) {
-        BigDecimal rate = context.cabinClass().isPremium() ? properties.premiumTaxRate() : properties.economyTaxRate();
+        BigDecimal rate = context.getCabinClass().isPremium() ? properties.getPremiumTaxRate() : properties.getEconomyTaxRate();
         return Optional.of(new PriceLine(PriceLineType.TAX, "GST", "GST " + Money.percent(rate),
                 Money.round(adjustedFare.multiply(rate))));
     }

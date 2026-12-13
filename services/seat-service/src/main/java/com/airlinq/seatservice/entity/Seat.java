@@ -7,7 +7,6 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
-/** A physical seat on an aircraft (e.g. 12A). Template for one SeatInstance per flight. */
 @Entity
 @Table(name = "seats",
         uniqueConstraints = @UniqueConstraint(name = "uk_seat_map_number", columnNames = {"seat_map_id", "seat_number"}))
@@ -26,7 +25,6 @@ public class Seat {
     @Column(name = "seat_number", nullable = false, length = 5)
     private String seatNumber;
 
-    /** Column is "seat_row": ROW_NUMBER is a reserved word (window function) in MySQL 8. */
     @Column(name = "seat_row", nullable = false)
     private Integer rowNumber;
 

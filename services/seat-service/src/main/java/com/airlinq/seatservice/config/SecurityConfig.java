@@ -9,13 +9,6 @@ import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
-/**
- * /internal/** is the service-to-service API (hold, confirm, release, cancel) used by
- * booking-service. It is NOT routed by the API gateway, so it is unreachable from outside the
- * private network. That is the trust boundary; in production you would add mTLS or signed
- * service tokens on top. Its callers pass the user id in the body, because booking-service also
- * calls it from scheduled jobs where there is no end-user request (and so no X-User-* headers).
- */
 @Configuration
 @EnableMethodSecurity
 public class SecurityConfig {

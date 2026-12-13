@@ -35,7 +35,6 @@ public class CreateSeatMapRequest {
         private Integer firstRow;
         @NotNull @Min(1) @Max(99)
         private Integer lastRow;
-        /** e.g. "ABC-DEF" (3-3) or "AB-DEFG-HK" (2-4-2); '-' is an aisle. */
         @NotBlank
         @Size(max = 13)
         private String layout;

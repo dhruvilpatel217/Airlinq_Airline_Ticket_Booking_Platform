@@ -65,36 +65,33 @@ public class PaymentServiceImpl implements PaymentService {
     public OrderResponse createOrder(CreateOrderRequest request) {
         Long userId = currentUser.requireId();
         BookingView booking = bookingClient.getBooking(request.getBookingRef());
-        if (!booking.userId().equals(userId)) throw new ResourceNotFoundException("BOOKING_NOT_FOUND");
-        if (!"PAYMENT_PENDING".equals(booking.status())) throw new IllegalStateException("BOOKING_NOT_PAYABLE_" + booking.status());
+        if (!booking.getUserId().equals(userId)) throw new ResourceNotFoundException("BOOKING_NOT_FOUND");
+        if (!"PAYMENT_PENDING".equals(booking.getStatus())) throw new IllegalStateException("BOOKING_NOT_PAYABLE_" + booking.getStatus());
         Instant now = clock.instant();
-        if (booking.expiresAt() == null || !booking.expiresAt().isAfter(now)) throw new IllegalStateException("BOOKING_PAYMENT_WINDOW_CLOSED");
+        if (booking.getExpiresAt() == null || !booking.getExpiresAt().isAfter(now)) throw new IllegalStateException("BOOKING_PAYMENT_WINDOW_CLOSED");
 
-        // Reuse the open order: a double click or page refresh must not create a second order.
-        var open = payments.findByOpenOrderKey(booking.bookingRef());
+        var open = payments.findByOpenOrderKey(booking.getBookingRef());
         if (open.isPresent()) return PaymentMapper.toOrder(open.get(), gateway.publicKeyId());
 
-        BigDecimal amount = booking.totalAmount().setScale(2, RoundingMode.UNNECESSARY);
+        BigDecimal amount = booking.getTotalAmount().setScale(2, RoundingMode.UNNECESSARY);
         long amountMinor = amount.movePointRight(2).longValueExact();
-        PaymentGateway.GatewayOrder order = gateway.createOrder(amountMinor, booking.currency(), booking.bookingRef());
+        PaymentGateway.GatewayOrder order = gateway.createOrder(amountMinor, booking.getCurrency(), booking.getBookingRef());
 
         Payment payment = new Payment();
         payment.setPaymentRef(newPaymentRef());
-        payment.setBookingRef(booking.bookingRef());
+        payment.setBookingRef(booking.getBookingRef());
         payment.setUserId(userId);
         payment.setAmount(amount);
         payment.setAmountMinor(amountMinor);
-        payment.setCurrency(booking.currency());
+        payment.setCurrency(booking.getCurrency());
         payment.setGateway(gateway.name());
-        payment.setGatewayOrderId(order.orderId());
-        payment.setOpenOrderKey(booking.bookingRef());
+        payment.setGatewayOrderId(order.getOrderId());
+        payment.setOpenOrderKey(booking.getBookingRef());
         payment.setCreatedAt(now);
         try {
             return PaymentMapper.toOrder(payments.saveAndFlush(payment), gateway.publicKeyId());
         } catch (DataIntegrityViolationException concurrentCreate) {
-            // Two clicks raced: the other request's order won the unique open_order_key. Ours is an
-            // unused gateway order that will simply never be paid.
-            return payments.findByOpenOrderKey(booking.bookingRef())
+            return payments.findByOpenOrderKey(booking.getBookingRef())
                     .map(winner -> PaymentMapper.toOrder(winner, gateway.publicKeyId()))
                     .orElseThrow(() -> new IllegalStateException("PAYMENT_ORDER_CONFLICT"));
         }
@@ -114,10 +111,6 @@ public class PaymentServiceImpl implements PaymentService {
         return PaymentMapper.toResponse(reload(payment.getId()));
     }
 
-    /**
-     * Shared by the checkout callback and the webhook. Whichever arrives first captures; the
-     * second sees the payment already CAPTURED with the same gateway payment id: a no-op.
-     */
     public void capture(Payment payment, String gatewayPaymentId) {
         if (stateStore.captureAndEnqueueConfirm(payment.getId(), gatewayPaymentId)) {
             relay.deliverNow(payment.getId(), OutboxEventType.CONFIRM_BOOKING);
@@ -125,10 +118,9 @@ public class PaymentServiceImpl implements PaymentService {
         }
         Payment current = reload(payment.getId());
         if (gatewayPaymentId.equals(current.getGatewayPaymentId())) {
-            relay.deliverNow(payment.getId(), OutboxEventType.CONFIRM_BOOKING); // harmless if already delivered
+            relay.deliverNow(payment.getId(), OutboxEventType.CONFIRM_BOOKING);
             return;
         }
-        // A second, different successful payment for the same order: needs reconciliation.
         log.error("Order {} already captured by {}, ignoring second capture {}", current.getGatewayOrderId(),
                 current.getGatewayPaymentId(), gatewayPaymentId);
         throw new IllegalStateException("ORDER_ALREADY_CAPTURED");

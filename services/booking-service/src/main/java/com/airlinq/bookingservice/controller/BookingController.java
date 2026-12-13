@@ -17,16 +17,12 @@ public class BookingController {
 
     public BookingController(BookingService bookingService) { this.bookingService = bookingService; }
 
-    /**
-     * 201 for a new booking; 200 + "Idempotent-Replayed: true" when the same Idempotency-Key
-     * and body were already accepted (the original booking is returned, nothing new happens).
-     */
     @PostMapping
     public ResponseEntity<BookingResponse> create(@RequestHeader("Idempotency-Key") String idempotencyKey,
                                                   @Valid @RequestBody CreateBookingRequest request) {
         BookingService.CreateResult result = bookingService.create(idempotencyKey, request);
-        if (result.created()) return ResponseEntity.status(HttpStatus.CREATED).body(result.booking());
-        return ResponseEntity.ok().header("Idempotent-Replayed", "true").body(result.booking());
+        if (result.isCreated()) return ResponseEntity.status(HttpStatus.CREATED).body(result.getBooking());
+        return ResponseEntity.ok().header("Idempotent-Replayed", "true").body(result.getBooking());
     }
 
     @GetMapping("/my")

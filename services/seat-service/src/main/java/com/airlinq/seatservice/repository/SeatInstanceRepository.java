@@ -12,20 +12,6 @@ import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.List;
 
-/**
- * Every status change is ONE conditional UPDATE. The WHERE clause encodes "which states may
- * move to the new state", and the returned row count tells the caller whether it won.
- *
- * Why this is race-free: InnoDB takes an exclusive row lock for the UPDATE and evaluates the
- * WHERE clause against the latest committed row. If two transactions target the same seat, the
- * second waits for the first to commit, re-reads the row, sees status = HELD, and matches 0 rows.
- * There is no window between "check" and "write" because they are the same statement.
- *
- * (The naive alternative "findById -> if AVAILABLE -> save" lets both transactions read
- * AVAILABLE before either writes: a double booking.)
- *
- * Bulk UPDATEs bypass JPA lifecycle callbacks, so version and updatedAt are set explicitly.
- */
 public interface SeatInstanceRepository extends JpaRepository<SeatInstance, Long> {
 
     long countByFlightInstanceId(Long flightInstanceId);
@@ -36,10 +22,6 @@ public interface SeatInstanceRepository extends JpaRepository<SeatInstance, Long
 
     long countByIdInAndHoldRefAndStatus(Collection<Long> ids, String holdRef, SeatStatus status);
 
-    /**
-     * Claim one seat. Wins if the seat is AVAILABLE, or HELD but expired (lazy expiry), or
-     * already HELD by this same hold (idempotent retry, which also extends the hold).
-     */
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("""
             UPDATE SeatInstance s
@@ -61,11 +43,7 @@ public interface SeatInstanceRepository extends JpaRepository<SeatInstance, Long
                 @Param("held") SeatStatus held,
                 @Param("available") SeatStatus available);
 
-    /**
-     * HELD -> BOOKED for seats held by this hold. Expiry is deliberately NOT checked: if the
-     * hold expired but nobody else took the seat (hold_ref still ours), a late payment still
-     * gets its seat. If someone else took it, hold_ref differs and the row does not match.
-     */
+    // expiry deliberately not checked: a late payment keeps a seat nobody took
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("""
             UPDATE SeatInstance s
@@ -78,7 +56,6 @@ public interface SeatInstanceRepository extends JpaRepository<SeatInstance, Long
                 @Param("held") SeatStatus held,
                 @Param("booked") SeatStatus booked);
 
-    /** Frees every seat in {@code fromStatus} that belongs to this hold reference. */
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("""
             UPDATE SeatInstance s
@@ -91,7 +68,6 @@ public interface SeatInstanceRepository extends JpaRepository<SeatInstance, Long
                       @Param("updatedAt") LocalDateTime updatedAt,
                       @Param("available") SeatStatus available);
 
-    /** Owner takes a seat out of sale. Allowed from AVAILABLE or an expired hold. */
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("""
             UPDATE SeatInstance s
@@ -120,7 +96,6 @@ public interface SeatInstanceRepository extends JpaRepository<SeatInstance, Long
                 @Param("available") SeatStatus available,
                 @Param("blocked") SeatStatus blocked);
 
-    /** Housekeeping only: correctness never depends on this running (see tryHold). */
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("""
             UPDATE SeatInstance s

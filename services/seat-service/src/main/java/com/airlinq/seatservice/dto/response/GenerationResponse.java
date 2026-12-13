@@ -1,6 +1,18 @@
 package com.airlinq.seatservice.dto.response;
 
-/** {@code alreadyGenerated = true} means nothing new was created (idempotent re-run). */
-public record GenerationResponse(Long flightInstanceId, Long seatMapId, long totalSeats, long created,
-                                 boolean alreadyGenerated) {
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class GenerationResponse {
+    private Long flightInstanceId;
+    private Long seatMapId;
+    private long totalSeats;
+    private long created;
+    private boolean alreadyGenerated;
 }

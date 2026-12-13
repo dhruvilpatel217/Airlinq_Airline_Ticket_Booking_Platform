@@ -1,5 +1,7 @@
 package com.airlinq.paymentservice.gateway;
 
+import lombok.AllArgsConstructor;
+import lombok.Getter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -8,11 +10,6 @@ import org.springframework.stereotype.Component;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
 
-/**
- * Local stand-in for Razorpay so the full booking -> payment flow can be run without an account.
- * It uses the SAME signature scheme as Razorpay (HMAC-SHA256), so the verification code path is
- * identical; only the secrets are fixed, public values. Never enable this in production.
- */
 @Component
 @ConditionalOnProperty(prefix = "payment", name = "gateway", havingValue = "fake", matchIfMissing = true)
 public class FakeGateway implements PaymentGateway {
@@ -54,14 +51,18 @@ public class FakeGateway implements PaymentGateway {
         return new GatewayRefund("rfnd_fake_" + shortId(), true);
     }
 
-    /** What Razorpay's browser checkout would hand back after a successful payment. */
     public CheckoutResult simulateCheckout(String orderId) {
         String paymentId = "pay_fake_" + shortId();
         String signature = HmacSigner.hmacSha256Hex(KEY_SECRET, (orderId + "|" + paymentId).getBytes(StandardCharsets.UTF_8));
         return new CheckoutResult(orderId, paymentId, signature);
     }
 
-    public record CheckoutResult(String razorpayOrderId, String razorpayPaymentId, String razorpaySignature) {
+    @Getter
+    @AllArgsConstructor
+    public static class CheckoutResult {
+        private final String razorpayOrderId;
+        private final String razorpayPaymentId;
+        private final String razorpaySignature;
     }
 
     private static String shortId() {

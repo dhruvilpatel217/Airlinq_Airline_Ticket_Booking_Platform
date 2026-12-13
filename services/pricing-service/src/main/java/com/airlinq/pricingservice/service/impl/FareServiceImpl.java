@@ -37,14 +37,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.function.Function;
 import java.util.stream.Collectors;
 
-/**
- * Transaction rule used throughout: every Feign call happens BEFORE the transaction opens.
- * A DB transaction must never stay open while waiting on the network (it would hold row locks
- * and a pooled connection for up to the Feign timeout).
- */
 @Service
 public class FareServiceImpl implements FareService {
     static final int MAX_BULK_INSTANCES = 50;
@@ -72,7 +66,6 @@ public class FareServiceImpl implements FareService {
 
     @Override
     public FareResponse create(CreateFareRequest request) {
-        // 1. Remote facts first (no transaction open).
         AirlineResponse airline = ownership.approvedOwnerAirline();
         FlightInstanceResponse instance = flightClient.getFlightInstanceById(request.getFlightInstanceId());
         if (!airline.getId().equals(instance.getAirlineId())) {
@@ -84,8 +77,6 @@ public class FareServiceImpl implements FareService {
         requireCabinOnAircraft(instance.getAircraftId(), request.getCabinClass());
         validateSaleWindow(request.getSaleStart(), request.getSaleEnd(), instance.getDepartureUtc());
 
-        // 2. Local write. The pre-check gives a friendly error in the common case; the unique
-        //    constraint is what actually guarantees no duplicates when two requests race.
         if (fareRepository.existsByFlightInstanceIdAndCabinClassAndFareType(
                 instance.getId(), request.getCabinClass(), request.getFareType())) {
             throw new DuplicateResourceException("FARE_ALREADY_EXISTS");
@@ -102,6 +93,7 @@ public class FareServiceImpl implements FareService {
         fare.setChangeable(request.isChangeable());
         fare.setSaleStart(request.getSaleStart());
         fare.setSaleEnd(request.getSaleEnd());
+        // the unique key, not the exists-check, is the real guard against races
         try {
             return toResponse(fareRepository.saveAndFlush(fare), now);
         } catch (DataIntegrityViolationException race) {
@@ -111,10 +103,10 @@ public class FareServiceImpl implements FareService {
 
     @Override
     public FareResponse update(Long id, UpdateFareRequest request) {
+        // remote call stays outside the transaction on purpose
         AirlineResponse airline = ownership.ownerAirline();
         Fare saved = transactionTemplate.execute(status -> {
             Fare fare = ownership.ownedFare(id, airline.getId());
-            // Check 1 (application level): the client edited the version it read.
             if (!fare.getVersion().equals(request.getVersion())) throw new StaleFareVersionException();
             validateSaleWindow(request.getSaleStart(), request.getSaleEnd(), fare.getDepartureUtc());
             fare.setBaseFare(request.getBaseFare());
@@ -123,9 +115,6 @@ public class FareServiceImpl implements FareService {
             fare.setSaleStart(request.getSaleStart());
             fare.setSaleEnd(request.getSaleEnd());
             fare.setStatus(request.getStatus());
-            // Check 2 (database level): "UPDATE ... WHERE id = ? AND version = ?". If another
-            // transaction committed between our read and this flush, 0 rows match and Hibernate
-            // throws ObjectOptimisticLockingFailureException -> 409.
             return fareRepository.saveAndFlush(fare);
         });
         return toResponse(saved, clock.instant());
@@ -156,14 +145,10 @@ public class FareServiceImpl implements FareService {
                 .filter(fare -> cabinClass == null || fare.getCabinClass() == cabinClass)
                 .filter(fare -> fare.isBookableAt(now))
                 .map(fare -> toResponse(fare, now))
-                .sorted(Comparator.comparing(response -> response.getCurrentPrice().total()))
+                .sorted(Comparator.comparing(response -> response.getCurrentPrice().getTotal()))
                 .toList();
     }
 
-    /**
-     * Powers the search results page: one call and one SQL query for up to 50 flight instances,
-     * instead of the client making one call per result (N+1 over HTTP).
-     */
     @Override
     public List<LowestFareResponse> getLowestFares(List<Long> flightInstanceIds, CabinClass cabinClass) {
         List<Long> ids = List.copyOf(new LinkedHashSet<>(flightInstanceIds));
@@ -228,6 +213,6 @@ public class FareServiceImpl implements FareService {
         return LowestFareResponse.builder()
                 .flightInstanceId(fare.getFlightInstanceId()).fareId(fare.getId())
                 .cabinClass(fare.getCabinClass()).fareType(fare.getFareType())
-                .pricePerPassenger(price.total()).currency(fare.getCurrency()).build();
+                .pricePerPassenger(price.getTotal()).currency(fare.getCurrency()).build();
     }
 }

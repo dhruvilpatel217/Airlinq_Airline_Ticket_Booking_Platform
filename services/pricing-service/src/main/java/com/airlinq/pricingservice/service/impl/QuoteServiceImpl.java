@@ -23,13 +23,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.UUID;
 
-/**
- * Quotes are the only binding prices in the system.
- *
- * Display prices (FareResponse.currentPrice) use the denormalised departure time and may be
- * slightly stale. A quote is about to become money, so it re-reads the flight instance live:
- * a cancelled or rescheduled flight must never be quoted on stale data.
- */
 @Service
 public class QuoteServiceImpl implements QuoteService {
     private final FareRepository fareRepository;
@@ -55,7 +48,7 @@ public class QuoteServiceImpl implements QuoteService {
     @Override
     public QuoteResponse create(CreateQuoteRequest request) {
         Long userId = currentUser.requireId();
-        if (request.getPassengerCount() > properties.maxPassengersPerQuote()) {
+        if (request.getPassengerCount() > properties.getMaxPassengersPerQuote()) {
             throw new IllegalArgumentException("TOO_MANY_PASSENGERS");
         }
         Fare fare = fareRepository.findById(request.getFareId())
@@ -67,6 +60,7 @@ public class QuoteServiceImpl implements QuoteService {
         if (!instance.getDepartureUtc().isAfter(now)) throw new IllegalStateException("FLIGHT_ALREADY_DEPARTED");
         if (!fare.isOnSaleAt(now)) throw new IllegalStateException("FARE_NOT_ON_SALE");
 
+        // live departure, not fare.getDepartureUtc(): a quote is binding
         PriceBreakdown price = farePricer.price(fare, instance.getDepartureUtc(), now);
 
         PriceQuote quote = new PriceQuote();
@@ -80,20 +74,16 @@ public class QuoteServiceImpl implements QuoteService {
         quote.setFareType(fare.getFareType());
         quote.setCurrency(fare.getCurrency());
         quote.setPassengerCount(request.getPassengerCount());
-        quote.setAppliedMultiplier(price.appliedMultiplier());
-        quote.setPerPassengerTotal(price.total());
-        quote.setTotalAmount(price.total().multiply(BigDecimal.valueOf(request.getPassengerCount())));
-        price.lines().forEach(line -> quote.getLines()
-                .add(new QuoteLine(line.type(), line.code(), line.description(), line.amount())));
+        quote.setAppliedMultiplier(price.getAppliedMultiplier());
+        quote.setPerPassengerTotal(price.getTotal());
+        quote.setTotalAmount(price.getTotal().multiply(BigDecimal.valueOf(request.getPassengerCount())));
+        price.getLines().forEach(line -> quote.getLines()
+                .add(new QuoteLine(line.getType(), line.getCode(), line.getDescription(), line.getAmount())));
         quote.setCreatedAt(now);
-        quote.setExpiresAt(now.plus(properties.quoteTtl()));
+        quote.setExpiresAt(now.plus(properties.getQuoteTtl()));
         return toResponse(quoteRepository.save(quote), now);
     }
 
-    /**
-     * Read by the customer, and later by booking-service on the customer behalf (headers forwarded).
-     * Someone else's quote returns 404, not 403, so quote ids cannot be probed.
-     */
     @Override
     public QuoteResponse getByQuoteId(String quoteId) {
         Long userId = currentUser.requireId();

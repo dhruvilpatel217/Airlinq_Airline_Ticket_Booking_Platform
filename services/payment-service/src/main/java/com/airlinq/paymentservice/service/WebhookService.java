@@ -17,17 +17,6 @@ import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Clock;
 
-/**
- * Razorpay webhooks: the SOURCE OF TRUTH for money movement. The browser callback (/verify) is
- * only a fast path; if the user closes the tab after paying, the webhook still captures the
- * payment and confirms the booking.
- *
- * 1. Verify HMAC over the RAW body (re-serialised JSON would not match byte for byte).
- * 2. Skip already-processed event ids (Razorpay delivers at-least-once).
- * 3. Apply the event through the same idempotent transitions as the checkout path.
- * 4. Record the event id only after it was applied, so a crash mid-way leads to a redelivery
- *    that is processed again, never to a lost event.
- */
 @Service
 public class WebhookService {
     private static final Logger log = LoggerFactory.getLogger(WebhookService.class);
@@ -50,7 +39,6 @@ public class WebhookService {
         this.clock = clock;
     }
 
-    /** @return false if the event was a duplicate delivery and was skipped */
     public boolean handle(byte[] rawBody, String signature, String eventIdHeader) {
         if (!gateway.isValidWebhookSignature(rawBody, signature)) throw new InvalidSignatureException("INVALID_WEBHOOK_SIGNATURE");
 
@@ -69,7 +57,6 @@ public class WebhookService {
         try {
             processedEvents.save(new ProcessedWebhookEvent(eventId, event.isEmpty() ? "unknown" : event, clock.instant()));
         } catch (DataIntegrityViolationException concurrentDuplicate) {
-            // the same event was processed in parallel; handlers are idempotent, nothing to do
         }
         return true;
     }

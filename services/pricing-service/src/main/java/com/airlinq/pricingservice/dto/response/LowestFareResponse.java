@@ -7,7 +7,6 @@ import lombok.Data;
 
 import java.math.BigDecimal;
 
-/** "From INR X" badge on one search result. */
 @Data
 @Builder
 public class LowestFareResponse {

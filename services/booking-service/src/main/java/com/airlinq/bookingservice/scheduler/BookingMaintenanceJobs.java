@@ -20,15 +20,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.EnumSet;
 
-/**
- * Keeps the saga moving when the request that started it can't:
- *  - expire unpaid bookings past their deadline and release their seats
- *  - fail bookings stuck in INITIATED (the creating request crashed mid-saga) and release seats
- *  - retry seat-service calls that previously failed (seat_sync_action != NONE)
- *
- * Safe on many instances at once: every transition is a conditional UPDATE (only one instance
- * wins it) and every seat-service call is idempotent.
- */
 @Component
 @ConditionalOnProperty(prefix = "booking.jobs", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class BookingMaintenanceJobs implements SchedulingConfigurer {
@@ -53,7 +44,7 @@ public class BookingMaintenanceJobs implements SchedulingConfigurer {
 
     @Override
     public void configureTasks(ScheduledTaskRegistrar registrar) {
-        registrar.addFixedDelayTask(this::runAll, properties.jobs().interval());
+        registrar.addFixedDelayTask(this::runAll, properties.getJobs().getInterval());
     }
 
     public void runAll() {
@@ -75,7 +66,7 @@ public class BookingMaintenanceJobs implements SchedulingConfigurer {
         int count = 0;
         for (Booking booking : repository.findByStatusAndExpiresAtLessThanEqual(BookingStatus.PAYMENT_PENDING,
                 clock.instant(), page())) {
-            if (stateStore.markExpired(booking.getId())) {   // also sets seat_sync_action = RELEASE
+            if (stateStore.markExpired(booking.getId())) {
                 seatSync.execute(booking.getId(), booking.getBookingRef(), SeatSyncAction.RELEASE);
                 count++;
             }
@@ -84,7 +75,7 @@ public class BookingMaintenanceJobs implements SchedulingConfigurer {
     }
 
     public int failStaleInitiated() {
-        Instant cutoff = clock.instant().minus(properties.staleInitiatedAfter());
+        Instant cutoff = clock.instant().minus(properties.getStaleInitiatedAfter());
         int count = 0;
         for (Booking booking : repository.findByStatusAndCreatedAtBefore(BookingStatus.INITIATED, cutoff, page())) {
             if (stateStore.markFailed(booking.getId(), EnumSet.of(BookingStatus.INITIATED), "ABANDONED", false, SeatSyncAction.RELEASE)) {
@@ -112,6 +103,6 @@ public class BookingMaintenanceJobs implements SchedulingConfigurer {
     }
 
     private PageRequest page() {
-        return PageRequest.of(0, properties.jobs().batchSize());
+        return PageRequest.of(0, properties.getJobs().getBatchSize());
     }
 }

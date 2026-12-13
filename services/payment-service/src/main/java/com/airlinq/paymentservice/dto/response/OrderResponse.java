@@ -1,11 +1,26 @@
 package com.airlinq.paymentservice.dto.response;
 
 import com.airlinq.paymentservice.enums.PaymentStatus;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
 
-/** Everything the browser needs to open Razorpay checkout (key id is public; the secret never leaves the server). */
-public record OrderResponse(String paymentRef, String bookingRef, String gateway, String gatewayKeyId,
-                            String gatewayOrderId, BigDecimal amount, Long amountMinor, String currency,
-                            PaymentStatus status) {
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class OrderResponse {
+
+    private String paymentRef;
+    private String bookingRef;
+    private String gateway;
+    private String gatewayKeyId;
+    private String gatewayOrderId;
+    private BigDecimal amount;
+    private Long amountMinor;
+    private String currency;
+    private PaymentStatus status;
 }

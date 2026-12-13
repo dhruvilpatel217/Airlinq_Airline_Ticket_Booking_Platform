@@ -9,13 +9,35 @@ public final class PaymentMapper {
     }
 
     public static OrderResponse toOrder(Payment p, String gatewayKeyId) {
-        return new OrderResponse(p.getPaymentRef(), p.getBookingRef(), p.getGateway(), gatewayKeyId,
-                p.getGatewayOrderId(), p.getAmount(), p.getAmountMinor(), p.getCurrency(), p.getStatus());
+        return OrderResponse.builder()
+                .paymentRef(p.getPaymentRef())
+                .bookingRef(p.getBookingRef())
+                .gateway(p.getGateway())
+                .gatewayKeyId(gatewayKeyId)
+                .gatewayOrderId(p.getGatewayOrderId())
+                .amount(p.getAmount())
+                .amountMinor(p.getAmountMinor())
+                .currency(p.getCurrency())
+                .status(p.getStatus())
+                .build();
     }
 
     public static PaymentResponse toResponse(Payment p) {
-        return new PaymentResponse(p.getPaymentRef(), p.getBookingRef(), p.getStatus(), p.getBookingOutcome(),
-                p.getAmount(), p.getCurrency(), p.getGateway(), p.getGatewayOrderId(), p.getGatewayPaymentId(),
-                p.getRefundId(), p.getFailureReason(), p.getCapturedAt(), p.getRefundedAt(), p.getCreatedAt());
+        return PaymentResponse.builder()
+                .paymentRef(p.getPaymentRef())
+                .bookingRef(p.getBookingRef())
+                .status(p.getStatus())
+                .bookingOutcome(p.getBookingOutcome())
+                .amount(p.getAmount())
+                .currency(p.getCurrency())
+                .gateway(p.getGateway())
+                .gatewayOrderId(p.getGatewayOrderId())
+                .gatewayPaymentId(p.getGatewayPaymentId())
+                .refundId(p.getRefundId())
+                .failureReason(p.getFailureReason())
+                .capturedAt(p.getCapturedAt())
+                .refundedAt(p.getRefundedAt())
+                .createdAt(p.getCreatedAt())
+                .build();
     }
 }

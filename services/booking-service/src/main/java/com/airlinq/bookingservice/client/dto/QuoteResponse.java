@@ -6,7 +6,6 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.time.Instant;
 
-/** pricing-service quote: the frozen price this booking will charge. */
 @Data
 @JsonIgnoreProperties(ignoreUnknown = true)
 public class QuoteResponse {

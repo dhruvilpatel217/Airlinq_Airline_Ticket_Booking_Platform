@@ -1,5 +1,16 @@
 package com.airlinq.seatservice.dto.response;
 
-/** Result of confirm / release / cancel. {@code affectedSeats = 0} on an idempotent repeat. */
-public record SeatOperationResponse(String holdRef, String operation, long affectedSeats) {
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Data;
+import lombok.NoArgsConstructor;
+
+@Data
+@Builder
+@NoArgsConstructor
+@AllArgsConstructor
+public class SeatOperationResponse {
+    private String holdRef;
+    private String operation;
+    private long affectedSeats;
 }

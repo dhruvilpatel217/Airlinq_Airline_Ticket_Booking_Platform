@@ -8,7 +8,6 @@ import lombok.Setter;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
-/** Baggage allowance sold with one fare (1:1). Different fare types get different allowances. */
 @Entity
 @Table(name = "baggage_policies",
         uniqueConstraints = @UniqueConstraint(name = "uk_baggage_fare", columnNames = "fare_id"))
@@ -36,7 +35,6 @@ public class BaggagePolicy {
     @Column(nullable = false)
     private Integer checkedBagMaxKg;
 
-    /** Price per extra checked bag, INR. */
     @Column(precision = 10, scale = 2)
     private BigDecimal extraBagFee;
 

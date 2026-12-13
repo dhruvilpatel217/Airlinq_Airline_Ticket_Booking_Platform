@@ -9,10 +9,6 @@ import java.time.LocalDate;
 public final class FlightInstanceSpecification {
     private FlightInstanceSpecification() {}
 
-    /**
-     * "No filter". Spring Data JPA 4 rejects null in Specification.and(...) ("Other specification
-     * must not be null"), so an absent search criterion must be a match-everything predicate, not null.
-     */
     public static Specification<FlightInstance> none() {
         return (root, query, cb) -> cb.conjunction();
     }

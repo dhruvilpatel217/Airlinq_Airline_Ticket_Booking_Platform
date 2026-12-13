@@ -11,15 +11,6 @@ import lombok.Setter;
 import java.time.Instant;
 import java.time.LocalDateTime;
 
-/**
- * One seat on one dated flight: the unit of inventory that is held, booked and released.
- *
- * Seat details (number, cabin, type) are copied from {@link Seat} at generation time so the
- * seat-selection screen is served from this one table without joins.
- *
- * All status changes go through conditional UPDATEs in SeatInstanceRepository, never through
- * "load entity, check status, save" (which races). See SeatHoldServiceImpl.
- */
 @Entity
 @Table(name = "seat_instances",
         uniqueConstraints = @UniqueConstraint(name = "uk_seat_instance_flight_seat", columnNames = {"flight_instance_id", "seat_id"}),
@@ -51,7 +42,7 @@ public class SeatInstance {
     @Column(name = "seat_number", nullable = false, length = 5)
     private String seatNumber;
 
-    /** Column is "seat_row": ROW_NUMBER is a reserved word (window function) in MySQL 8. */
+    // not "row_number": ROW_NUMBER is a reserved word in MySQL 8
     @Column(name = "seat_row", nullable = false)
     private Integer rowNumber;
 
@@ -70,18 +61,15 @@ public class SeatInstance {
     @Column(nullable = false, length = 20)
     private SeatStatus status = SeatStatus.AVAILABLE;
 
-    /** Booking reference that holds (or booked) this seat. Null when AVAILABLE/BLOCKED. */
     @Column(name = "hold_ref", length = 64)
     private String holdRef;
 
     @Column(name = "held_by_user_id")
     private Long heldByUserId;
 
-    /** End of the hold. A HELD seat past this instant is treated as AVAILABLE immediately. */
     @Column(name = "held_until")
     private Instant heldUntil;
 
-    /** Bumped by every conditional UPDATE as well (see repository). */
     @Version
     private Long version;
 
@@ -90,7 +78,6 @@ public class SeatInstance {
 
     private LocalDateTime updatedAt;
 
-    /** Status a customer should see: an expired hold is just an available seat. */
     public SeatStatus effectiveStatus(Instant now) {
         if (status == SeatStatus.HELD && heldUntil != null && !heldUntil.isAfter(now)) return SeatStatus.AVAILABLE;
         return status;

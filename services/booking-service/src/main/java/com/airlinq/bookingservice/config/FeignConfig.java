@@ -5,6 +5,8 @@ import com.airlinq.bookingservice.exception.RemoteServiceException;
 import com.airlinq.bookingservice.exception.ResourceNotFoundException;
 import feign.Response;
 import feign.codec.ErrorDecoder;
+import lombok.AllArgsConstructor;
+import lombok.Getter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.security.access.AccessDeniedException;
 import tools.jackson.databind.JsonNode;
@@ -14,13 +16,6 @@ import java.io.InputStream;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/**
- * Turns downstream error responses into exceptions that carry the downstream error CODE.
- *
- * The code matters for the saga: a 409 SEATS_UNAVAILABLE from seat-service is a definitive
- * "no" (nothing was held, no compensation needed), while a 5xx or timeout means "outcome
- * unknown" (the hold may have landed, so booking-service must compensate with a release).
- */
 public class FeignConfig {
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -30,9 +25,9 @@ public class FeignConfig {
             String service = serviceOf(methodKey);
             ParsedError error = parse(response);
             int status = response.status();
-            if (status == 404) return new ResourceNotFoundException(error.code != null ? error.code : service.toUpperCase() + "_RESOURCE_NOT_FOUND");
-            if (status == 409) return new DownstreamConflictException(error.code != null ? error.code : "CONFLICT", error.details);
-            if (status == 400) return new IllegalArgumentException(error.code != null ? error.code : "DOWNSTREAM_BAD_REQUEST");
+            if (status == 404) return new ResourceNotFoundException(error.getCode() != null ? error.getCode() : service.toUpperCase() + "_RESOURCE_NOT_FOUND");
+            if (status == 409) return new DownstreamConflictException(error.getCode() != null ? error.getCode() : "CONFLICT", error.getDetails());
+            if (status == 400) return new IllegalArgumentException(error.getCode() != null ? error.getCode() : "DOWNSTREAM_BAD_REQUEST");
             if (status == 401 || status == 403) return new AccessDeniedException("DEPENDENCY_ACCESS_DENIED");
             return new RemoteServiceException(service.toUpperCase().replace('-', '_') + "_UNAVAILABLE", service);
         };
@@ -61,6 +56,10 @@ public class FeignConfig {
         }
     }
 
-    private record ParsedError(String code, Map<String, String> details) {
+    @Getter
+    @AllArgsConstructor
+    private static class ParsedError {
+        private final String code;
+        private final Map<String, String> details;
     }
 }

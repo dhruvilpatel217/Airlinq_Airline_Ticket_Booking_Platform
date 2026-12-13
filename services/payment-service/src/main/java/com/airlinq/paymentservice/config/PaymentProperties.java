@@ -1,33 +1,38 @@
 package com.airlinq.paymentservice.config;
 
+import lombok.Getter;
+import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.boot.context.properties.bind.DefaultValue;
 
 import java.time.Duration;
 
-/** Bound from the {@code payment.*} block in application.yml. Secrets come from env vars only. */
+@Getter
+@Setter
 @ConfigurationProperties(prefix = "payment")
-public record PaymentProperties(
-        @DefaultValue("fake") String gateway,
-        @DefaultValue Razorpay razorpay,
-        @DefaultValue Outbox outbox
-) {
-    public record Razorpay(
-            @DefaultValue("") String keyId,
-            @DefaultValue("") String keySecret,
-            @DefaultValue("") String webhookSecret,
-            @DefaultValue("https://api.razorpay.com/v1") String baseUrl
-    ) {
+public class PaymentProperties {
+
+    private String gateway = "fake";
+    private Razorpay razorpay = new Razorpay();
+    private Outbox outbox = new Outbox();
+
+    @Getter
+    @Setter
+    public static class Razorpay {
+        private String keyId = "";
+        private String keySecret = "";
+        private String webhookSecret = "";
+        private String baseUrl = "https://api.razorpay.com/v1";
     }
 
-    public record Outbox(
-            @DefaultValue("true") boolean enabled,
-            @DefaultValue("5s") Duration interval,
-            @DefaultValue("20") int batchSize,
-            @DefaultValue("12") int maxAttempts,
-            @DefaultValue("30s") Duration lease,
-            @DefaultValue("5s") Duration baseBackoff,
-            @DefaultValue("10m") Duration maxBackoff
-    ) {
+    @Getter
+    @Setter
+    public static class Outbox {
+        private boolean enabled = true;
+        private Duration interval = Duration.ofSeconds(5);
+        private int batchSize = 20;
+        private int maxAttempts = 12;
+        private Duration lease = Duration.ofSeconds(30);
+        private Duration baseBackoff = Duration.ofSeconds(5);
+        private Duration maxBackoff = Duration.ofMinutes(10);
     }
 }

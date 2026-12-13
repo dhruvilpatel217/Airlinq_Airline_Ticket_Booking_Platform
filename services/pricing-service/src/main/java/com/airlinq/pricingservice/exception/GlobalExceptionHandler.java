@@ -57,7 +57,6 @@ public class GlobalExceptionHandler {
                 "The fare was changed by someone else. Reload it and apply your change again.", request, null);
     }
 
-    /** Two transactions committed against the same row version: the slower one loses. */
     @ExceptionHandler(ObjectOptimisticLockingFailureException.class)
     ResponseEntity<ApiError> concurrentModification(ObjectOptimisticLockingFailureException ex, HttpServletRequest request) {
         return build(HttpStatus.CONFLICT, "CONCURRENT_MODIFICATION",
@@ -74,7 +73,6 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.SERVICE_UNAVAILABLE, ex.getMessage(), ex.getMessage(), request, null);
     }
 
-    /** Connection refused / read timeout: Feign throws before any HTTP status exists. */
     @ExceptionHandler(RetryableException.class)
     ResponseEntity<ApiError> unreachable(RetryableException ex, HttpServletRequest request) {
         return build(HttpStatus.SERVICE_UNAVAILABLE, "DEPENDENCY_UNAVAILABLE", "A downstream service did not respond", request, null);

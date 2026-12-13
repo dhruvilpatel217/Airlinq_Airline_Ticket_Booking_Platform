@@ -16,9 +16,7 @@ class PassengerRulesTest {
     void typeIsDerivedFromAgeOnTheTravelDate() {
         assertEquals(PassengerType.ADULT, PassengerRules.classify(LocalDate.of(1990, 6, 1), TRAVEL));
         assertEquals(PassengerType.CHILD, PassengerRules.classify(LocalDate.of(2018, 6, 1), TRAVEL));
-        // Turns 12 on the travel date -> adult on that flight.
         assertEquals(PassengerType.ADULT, PassengerRules.classify(LocalDate.of(2015, 1, 15), TRAVEL));
-        // Turns 12 the day after -> still a child.
         assertEquals(PassengerType.CHILD, PassengerRules.classify(LocalDate.of(2015, 1, 16), TRAVEL));
     }
 

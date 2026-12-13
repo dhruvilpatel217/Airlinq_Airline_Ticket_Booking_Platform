@@ -10,8 +10,6 @@ spring:
     username: ${DB_USERNAME:root}
     password: ${DB_PASSWORD}
 
-  # Must be under "spring:" (it was at the top level, so Spring ignored it and never created
-  # the schema; it only worked locally because the table already existed).
   jpa:
     hibernate:
       ddl-auto: update

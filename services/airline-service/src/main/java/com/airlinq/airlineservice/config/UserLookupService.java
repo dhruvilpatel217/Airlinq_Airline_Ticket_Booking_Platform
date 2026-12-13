@@ -21,12 +21,6 @@ public class UserLookupService {
         this.userClient = userClient;
     }
 
-    /**
-     * The TimeLimiter needs a CompletableFuture, so the Feign call runs on another thread.
-     * FeignRequestInterceptor reads the caller's X-User-* headers from RequestContextHolder,
-     * which is thread-bound: capture the request attributes here and re-bind them on the worker
-     * thread, otherwise user-service receives an anonymous call and answers 403.
-     */
     @CircuitBreaker(name = "userService", fallbackMethod = "fallbackUserLookup")
     @TimeLimiter(name = "userService")
     public CompletableFuture<UserResponse> getUserById(Long userId) {

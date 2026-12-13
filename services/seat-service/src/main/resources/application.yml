@@ -32,12 +32,12 @@ spring:
             readTimeout: 3000
 
 seat:
-  hold-ttl: 10m                 # how long a seat hold lasts (booking-service owns the real deadline)
+  hold-ttl: 10m
   max-seats-per-hold: 9
   sweeper:
     enabled: true
-    interval: 60s               # how often expired holds are cleaned up
-    grace: 5m                   # extra time after expiry before the sweeper clears the hold
+    interval: 60s
+    grace: 5m
 
 eureka:
   client:

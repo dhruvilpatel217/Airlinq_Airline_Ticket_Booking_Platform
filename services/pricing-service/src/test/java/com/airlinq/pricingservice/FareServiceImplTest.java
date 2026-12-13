@@ -20,6 +20,11 @@ import com.airlinq.pricingservice.service.FarePricer;
 import com.airlinq.pricingservice.service.impl.FareServiceImpl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.mockito.junit.jupiter.MockitoSettings;
+import org.mockito.quality.Strictness;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.transaction.support.TransactionCallback;
@@ -35,26 +40,25 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
+@ExtendWith(MockitoExtension.class)
+@MockitoSettings(strictness = Strictness.LENIENT)
 class FareServiceImplTest {
     private static final long OWNER_AIRLINE = 7L;
 
-    private FareRepository fareRepository;
-    private AirlineOwnership ownership;
-    private AirlineClient airlineClient;
-    private FlightClient flightClient;
+    @Mock private FareRepository fareRepository;
+    @Mock private AirlineOwnership ownership;
+    @Mock private AirlineClient airlineClient;
+    @Mock private FlightClient flightClient;
+    @Mock private TransactionTemplate transactionTemplate;
+
     private FareServiceImpl service;
 
     @BeforeEach
     void setUp() {
-        fareRepository = mock(FareRepository.class);
-        ownership = mock(AirlineOwnership.class);
-        airlineClient = mock(AirlineClient.class);
-        flightClient = mock(FlightClient.class);
-        TransactionTemplate tx = mock(TransactionTemplate.class);
-        when(tx.execute(any())).thenAnswer(call -> call.<TransactionCallback<?>>getArgument(0).doInTransaction(null));
+        when(transactionTemplate.execute(any())).thenAnswer(call -> call.<TransactionCallback<?>>getArgument(0).doInTransaction(null));
 
         FarePricer pricer = new FarePricer(TestFixtures.engine(), new NoOpLoadFactorProvider());
-        service = new FareServiceImpl(fareRepository, ownership, airlineClient, flightClient, pricer, tx, CLOCK);
+        service = new FareServiceImpl(fareRepository, ownership, airlineClient, flightClient, pricer, transactionTemplate, CLOCK);
 
         AirlineResponse airline = new AirlineResponse();
         airline.setId(OWNER_AIRLINE);
@@ -63,14 +67,12 @@ class FareServiceImplTest {
         when(ownership.approvedOwnerAirline()).thenReturn(airline);
     }
 
-    // ---------- update: lost-update protection ----------
-
     @Test
     void updateWithStaleVersionIsRejectedAndNothingIsWritten() {
         Fare stored = TestFixtures.fare(10L, OWNER_AIRLINE, "5000.00", CabinClass.ECONOMY, daysFromNow(40), 3L);
         when(ownership.ownedFare(10L, OWNER_AIRLINE)).thenReturn(stored);
 
-        UpdateFareRequest request = updateRequest(2L, "5500.00"); // client read version 2, server has 3
+        UpdateFareRequest request = updateRequest(2L, "5500.00");
 
         assertThrows(StaleFareVersionException.class, () -> service.update(10L, request));
         verify(fareRepository, never()).saveAndFlush(any());
@@ -89,11 +91,9 @@ class FareServiceImplTest {
         verify(fareRepository).saveAndFlush(stored);
     }
 
-    // ---------- create: ownership and race handling ----------
-
     @Test
     void cannotPriceAnotherAirlinesFlight() {
-        when(flightClient.getFlightInstanceById(500L)).thenReturn(instance(99L)); // owned by airline 99
+        when(flightClient.getFlightInstanceById(500L)).thenReturn(instance(99L));
 
         assertThrows(AccessDeniedException.class, () -> service.create(createRequest(CabinClass.ECONOMY)));
         verify(fareRepository, never()).saveAndFlush(any());
@@ -111,7 +111,6 @@ class FareServiceImplTest {
 
     @Test
     void concurrentDuplicateCreateIsReportedAsConflict() {
-        // Both racing requests pass the exists-check; the unique constraint stops the second insert.
         when(flightClient.getFlightInstanceById(500L)).thenReturn(instance(OWNER_AIRLINE));
         when(airlineClient.getAircraftById(300L)).thenReturn(aircraftWithEconomyOnly());
         when(fareRepository.existsByFlightInstanceIdAndCabinClassAndFareType(any(), any(), any())).thenReturn(false);

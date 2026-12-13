@@ -9,10 +9,6 @@ import com.airlinq.seatservice.service.SeatHoldService;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.*;
 
-/**
- * Service-to-service inventory API for booking-service. Not routed by the gateway, so end users
- * can never hold or book seats directly; they go through booking-service, which owns the saga.
- */
 @RestController
 @RequestMapping("/internal/seat-instances")
 public class InternalSeatController {

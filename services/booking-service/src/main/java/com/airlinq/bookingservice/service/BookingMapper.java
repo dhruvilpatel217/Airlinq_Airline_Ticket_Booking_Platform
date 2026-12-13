@@ -10,22 +10,58 @@ public final class BookingMapper {
     }
 
     public static BookingResponse toResponse(Booking b) {
-        return new BookingResponse(b.getBookingRef(), b.getStatus(), b.getFlightInstanceId(), b.getFlightNumber(),
-                b.getDepartureUtc(), b.getCabinClass(), b.getFareType(), b.getCurrency(), b.getTotalAmount(),
-                b.getPassengerCount(),
-                b.getPassengers().stream().map(p -> new BookingResponse.Passenger(p.getFirstName(), p.getLastName(),
-                        p.getPassengerType(), p.getSeatNumber())).toList(),
-                b.getContactEmail(), b.getContactPhone(), b.getExpiresAt(), b.getConfirmedAt(), b.getCancelledAt(),
-                b.getFailureReason(), b.isRefundRequired(), b.getCreatedAt());
+        return BookingResponse.builder()
+                .bookingRef(b.getBookingRef())
+                .status(b.getStatus())
+                .flightInstanceId(b.getFlightInstanceId())
+                .flightNumber(b.getFlightNumber())
+                .departureUtc(b.getDepartureUtc())
+                .cabinClass(b.getCabinClass())
+                .fareType(b.getFareType())
+                .currency(b.getCurrency())
+                .totalAmount(b.getTotalAmount())
+                .passengerCount(b.getPassengerCount())
+                .passengers(b.getPassengers().stream().map(p -> BookingResponse.Passenger.builder()
+                        .firstName(p.getFirstName())
+                        .lastName(p.getLastName())
+                        .passengerType(p.getPassengerType())
+                        .seatNumber(p.getSeatNumber())
+                        .build()).toList())
+                .contactEmail(b.getContactEmail())
+                .contactPhone(b.getContactPhone())
+                .expiresAt(b.getExpiresAt())
+                .confirmedAt(b.getConfirmedAt())
+                .cancelledAt(b.getCancelledAt())
+                .failureReason(b.getFailureReason())
+                .refundRequired(b.isRefundRequired())
+                .createdAt(b.getCreatedAt())
+                .build();
     }
 
     public static BookingSummaryResponse toSummary(Booking b) {
-        return new BookingSummaryResponse(b.getBookingRef(), b.getStatus(), b.getFlightNumber(), b.getDepartureUtc(),
-                b.getCabinClass(), b.getTotalAmount(), b.getCurrency(), b.getPassengerCount(), b.getCreatedAt());
+        return BookingSummaryResponse.builder()
+                .bookingRef(b.getBookingRef())
+                .status(b.getStatus())
+                .flightNumber(b.getFlightNumber())
+                .departureUtc(b.getDepartureUtc())
+                .cabinClass(b.getCabinClass())
+                .totalAmount(b.getTotalAmount())
+                .currency(b.getCurrency())
+                .passengerCount(b.getPassengerCount())
+                .createdAt(b.getCreatedAt())
+                .build();
     }
 
     public static PaymentViewResponse toPaymentView(Booking b) {
-        return new PaymentViewResponse(b.getBookingRef(), b.getUserId(), b.getStatus(), b.getTotalAmount(),
-                b.getCurrency(), b.getExpiresAt(), b.getPaymentId(), b.isRefundRequired());
+        return PaymentViewResponse.builder()
+                .bookingRef(b.getBookingRef())
+                .userId(b.getUserId())
+                .status(b.getStatus())
+                .totalAmount(b.getTotalAmount())
+                .currency(b.getCurrency())
+                .expiresAt(b.getExpiresAt())
+                .paymentId(b.getPaymentId())
+                .refundRequired(b.isRefundRequired())
+                .build();
     }
 }

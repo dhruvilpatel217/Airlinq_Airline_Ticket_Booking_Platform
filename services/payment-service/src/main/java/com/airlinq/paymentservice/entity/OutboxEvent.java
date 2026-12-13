@@ -9,14 +9,6 @@ import lombok.Setter;
 
 import java.time.Instant;
 
-/**
- * Transactional outbox row: written in the SAME transaction as the payment state change that
- * requires it, then delivered asynchronously by OutboxRelay with retries.
- *
- * Why: "update payment, then call booking-service" can crash between the two (money captured,
- * booking never told). "Call booking-service, then update payment" can do the call and then fail
- * to record it. Writing the intent atomically with the state change removes both gaps.
- */
 @Entity
 @Table(name = "payment_outbox",
         uniqueConstraints = @UniqueConstraint(name = "uk_outbox_payment_type", columnNames = {"payment_id", "event_type"}),
@@ -46,7 +38,6 @@ public class OutboxEvent {
     @Column(name = "next_attempt_at", nullable = false)
     private Instant nextAttemptAt;
 
-    /** Lease: while in the future, other relay instances skip this row. */
     private Instant lockedUntil;
 
     @Column(length = 64)

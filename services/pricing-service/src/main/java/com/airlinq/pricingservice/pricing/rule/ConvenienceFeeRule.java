@@ -11,7 +11,6 @@ import org.springframework.stereotype.Component;
 import java.math.BigDecimal;
 import java.util.Optional;
 
-/** Flat per-passenger platform fee. */
 @Component
 @Order(2)
 public class ConvenienceFeeRule implements ChargeRule {
@@ -23,8 +22,8 @@ public class ConvenienceFeeRule implements ChargeRule {
 
     @Override
     public Optional<PriceLine> charge(PricingContext context, BigDecimal adjustedFare) {
-        if (properties.convenienceFee().signum() == 0) return Optional.empty();
+        if (properties.getConvenienceFee().signum() == 0) return Optional.empty();
         return Optional.of(new PriceLine(PriceLineType.FEE, "CONVENIENCE_FEE", "Convenience fee",
-                Money.round(properties.convenienceFee())));
+                Money.round(properties.getConvenienceFee())));
     }
 }

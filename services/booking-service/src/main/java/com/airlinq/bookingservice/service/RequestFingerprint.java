@@ -8,11 +8,6 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.Locale;
 
-/**
- * SHA-256 of the normalised request. Stored with the idempotency key so a retry with the same
- * key but a different body (a client bug) is rejected instead of silently returning a booking
- * for something else.
- */
 public final class RequestFingerprint {
     private RequestFingerprint() {
     }

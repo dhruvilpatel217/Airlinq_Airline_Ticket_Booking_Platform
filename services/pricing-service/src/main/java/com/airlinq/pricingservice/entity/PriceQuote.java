@@ -12,10 +12,6 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * An immutable price snapshot. Booking-service charges exactly this amount, so a fare edit or
- * a dynamic-pricing change after the customer saw the price can never change what they pay.
- */
 @Entity
 @Table(name = "price_quotes",
         uniqueConstraints = @UniqueConstraint(name = "uk_quote_ref", columnNames = "quote_ref"),
@@ -28,7 +24,6 @@ public class PriceQuote {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    /** Public, unguessable identifier (UUID); the numeric id is never exposed. */
     @Column(name = "quote_ref", nullable = false, length = 36, updatable = false)
     private String quoteRef;
 
@@ -38,7 +33,6 @@ public class PriceQuote {
     @Column(nullable = false, updatable = false)
     private Long fareId;
 
-    /** Which version of the fare was priced: answers "why did I pay X?" in a dispute. */
     @Column(nullable = false, updatable = false)
     private Long fareVersion;
 

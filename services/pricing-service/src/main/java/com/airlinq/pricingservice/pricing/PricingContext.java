@@ -2,25 +2,21 @@ package com.airlinq.pricingservice.pricing;
 
 import com.airlinq.pricingservice.enums.CabinClass;
 import com.airlinq.pricingservice.enums.FareType;
+import lombok.AllArgsConstructor;
+import lombok.Getter;
 
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.OptionalDouble;
 
-/**
- * Everything a pricing rule may look at. Rules are pure functions of this object, which
- * keeps them trivially unit-testable (no Spring, no database, no clock).
- *
- * @param pricedAt   "now", passed in rather than read from the clock so tests are deterministic
- * @param loadFactor fraction of seats already sold in this cabin (0.0 - 1.0), if known
- */
-public record PricingContext(
-        Long flightInstanceId,
-        CabinClass cabinClass,
-        FareType fareType,
-        BigDecimal baseFare,
-        Instant departureUtc,
-        Instant pricedAt,
-        OptionalDouble loadFactor
-) {
+@Getter
+@AllArgsConstructor
+public class PricingContext {
+    private final Long flightInstanceId;
+    private final CabinClass cabinClass;
+    private final FareType fareType;
+    private final BigDecimal baseFare;
+    private final Instant departureUtc;
+    private final Instant pricedAt;
+    private final OptionalDouble loadFactor;
 }

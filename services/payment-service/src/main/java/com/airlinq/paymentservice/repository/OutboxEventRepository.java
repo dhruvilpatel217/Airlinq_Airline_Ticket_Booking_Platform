@@ -13,16 +13,6 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
-/**
- * Lease-based work queue on a plain table, safe with many relay instances:
- *   1. read candidate ids (no locks)
- *   2. CLAIM each with a conditional UPDATE (lease); only one instance matches the row
- *   3. process it OUTSIDE any transaction (it calls other services)
- *   4. complete / reschedule conditionally on "still claimed by me"
- * If an instance dies mid-way, its lease simply expires and another instance picks the row up.
- * (SELECT ... FOR UPDATE SKIP LOCKED also works, but holds the row lock for the whole remote
- * call; a lease never keeps a transaction open across the network.)
- */
 public interface OutboxEventRepository extends JpaRepository<OutboxEvent, Long> {
 
     Optional<OutboxEvent> findByPaymentIdAndEventType(Long paymentId, OutboxEventType eventType);

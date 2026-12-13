@@ -15,15 +15,6 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
 
-/**
- * Housekeeping: turns long-expired HELD rows back into AVAILABLE so the table stays readable.
- *
- * It is NOT needed for correctness (tryHold already treats expired holds as free). It waits an
- * extra grace period after expiry so a late payment can still confirm a seat nobody else took.
- *
- * Safe to run on every instance at once: it is one idempotent UPDATE, so no distributed lock
- * (e.g. ShedLock) is required.
- */
 @Component
 @ConditionalOnProperty(prefix = "seat.sweeper", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class ExpiredHoldSweeper implements SchedulingConfigurer {
@@ -44,11 +35,11 @@ public class ExpiredHoldSweeper implements SchedulingConfigurer {
 
     @Override
     public void configureTasks(ScheduledTaskRegistrar registrar) {
-        registrar.addFixedDelayTask(this::sweep, properties.sweeper().interval());
+        registrar.addFixedDelayTask(this::sweep, properties.getSweeper().getInterval());
     }
 
     public int sweep() {
-        Instant cutoff = clock.instant().minus(properties.sweeper().grace());
+        Instant cutoff = clock.instant().minus(properties.getSweeper().getGrace());
         Integer released = transactionTemplate.execute(status -> repository.releaseExpiredHolds(
                 cutoff, LocalDateTime.now(clock), SeatStatus.HELD, SeatStatus.AVAILABLE));
         if (released != null && released > 0) log.info("Released {} expired seat holds", released);

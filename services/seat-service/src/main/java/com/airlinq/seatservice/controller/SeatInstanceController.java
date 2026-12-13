@@ -25,7 +25,6 @@ public class SeatInstanceController {
         return seatInstanceService.generate(request);
     }
 
-    /** The seat-selection screen. */
     @GetMapping("/flight-instance/{flightInstanceId}")
     public List<SeatInstanceResponse> getForFlightInstance(@PathVariable Long flightInstanceId,
                                                            @RequestParam(required = false) CabinClass cabinClass) {

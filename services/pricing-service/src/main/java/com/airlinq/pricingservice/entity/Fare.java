@@ -31,11 +31,9 @@ public class Fare {
     @Column(name = "flight_instance_id", nullable = false)
     private Long flightInstanceId;
 
-    /** Denormalised from flight-ops-service so fare listings render without a remote call. */
     @Column(name = "flight_number", nullable = false, length = 10)
     private String flightNumber;
 
-    /** Denormalised for display-time pricing. Quotes re-read the live value (see QuoteServiceImpl). */
     @Column(name = "departure_utc", nullable = false)
     private Instant departureUtc;
 
@@ -59,7 +57,6 @@ public class Fare {
     @Column(nullable = false)
     private boolean changeable;
 
-    /** Optional sale window; null means "from now" / "until departure". */
     private Instant saleStart;
     private Instant saleEnd;
 
@@ -67,10 +64,6 @@ public class Fare {
     @Column(nullable = false, length = 20)
     private FareStatus status = FareStatus.ACTIVE;
 
-    /**
-     * Optimistic lock: Hibernate adds "WHERE version = ?" to every UPDATE, so two concurrent
-     * edits cannot silently overwrite each other (lost-update problem).
-     */
     @Version
     private Long version;
 
@@ -79,14 +72,12 @@ public class Fare {
 
     private LocalDateTime updatedAt;
 
-    /** Active and inside its sale window. Says nothing about departure time. */
     public boolean isOnSaleAt(Instant now) {
         return status == FareStatus.ACTIVE
                 && (saleStart == null || !now.isBefore(saleStart))
                 && (saleEnd == null || now.isBefore(saleEnd));
     }
 
-    /** On sale and the (denormalised) departure is still in the future. */
     public boolean isBookableAt(Instant now) {
         return isOnSaleAt(now) && departureUtc.isAfter(now);
     }

@@ -7,17 +7,13 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
-/**
- * Body is taken as raw bytes on purpose: the HMAC is computed over the exact bytes Razorpay sent.
- * Responds 2xx for duplicates and unknown events so Razorpay stops retrying them; 400 only for a
- * bad signature (which is not Razorpay at all).
- */
 @RestController
 public class WebhookController {
     private final WebhookService webhookService;
 
     public WebhookController(WebhookService webhookService) { this.webhookService = webhookService; }
 
+    // raw bytes on purpose: the HMAC is over the exact body Razorpay sent
     @PostMapping("/api/payments/webhook")
     public ResponseEntity<Void> receive(@RequestBody byte[] rawBody,
                                         @RequestHeader(value = "X-Razorpay-Signature", required = false) String signature,

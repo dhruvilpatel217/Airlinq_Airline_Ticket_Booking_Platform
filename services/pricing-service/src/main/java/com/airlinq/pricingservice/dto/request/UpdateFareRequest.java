@@ -9,13 +9,6 @@ import lombok.Data;
 import java.math.BigDecimal;
 import java.time.Instant;
 
-/**
- * Full replacement of the editable fields.
- *
- * {@code version} is the version the client last read. If someone else saved the fare in the
- * meantime, the update is rejected with 409 FARE_VERSION_CONFLICT instead of silently
- * overwriting their change.
- */
 @Data
 public class UpdateFareRequest {
     @NotNull
