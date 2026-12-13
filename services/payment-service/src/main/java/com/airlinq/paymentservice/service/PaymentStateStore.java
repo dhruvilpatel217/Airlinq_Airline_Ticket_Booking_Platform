@@ -29,14 +29,14 @@ public class PaymentStateStore {
         this.clock = clock;
     }
 
-    public boolean captureAndEnqueueConfirm(Long paymentId, String gatewayPaymentId) {
+    public boolean captureAndEnqueueEvent(Long paymentId, String gatewayPaymentId) {
         // capture and its outbox row must commit in the same transaction
         Boolean captured = transactionTemplate.execute(status -> {
             Instant now = clock.instant();
             int rows = payments.markCaptured(paymentId, gatewayPaymentId, now,
                     EnumSet.of(PaymentStatus.CREATED, PaymentStatus.FAILED), PaymentStatus.CAPTURED);
             if (rows == 0) return false;
-            outbox.save(newEvent(paymentId, OutboxEventType.CONFIRM_BOOKING, now));
+            outbox.save(newEvent(paymentId, OutboxEventType.PAYMENT_CAPTURED, now));
             return true;
         });
         return Boolean.TRUE.equals(captured);
@@ -61,9 +61,31 @@ public class PaymentStateStore {
         transactionTemplate.executeWithoutResult(status -> payments.setBookingOutcome(paymentId, outcome, clock.instant()));
     }
 
-    public void markRefunded(Long paymentId, String refundId) {
-        transactionTemplate.executeWithoutResult(status -> payments.markRefunded(paymentId, refundId, clock.instant(),
-                EnumSet.of(PaymentStatus.CAPTURED, PaymentStatus.REFUND_PENDING), PaymentStatus.REFUNDED));
+    public void rejectAndEnqueueRefund(Long paymentId) {
+        try {
+            transactionTemplate.executeWithoutResult(status -> {
+                Instant now = clock.instant();
+                payments.setBookingOutcome(paymentId, BookingOutcome.REJECTED, now);
+                if (outbox.findByPaymentIdAndEventType(paymentId, OutboxEventType.REFUND_PAYMENT).isEmpty()) {
+                    outbox.save(newEvent(paymentId, OutboxEventType.REFUND_PAYMENT, now));
+                }
+            });
+        } catch (DataIntegrityViolationException refundQueuedConcurrently) {
+            setBookingOutcome(paymentId, BookingOutcome.REJECTED);
+        }
+    }
+
+    public boolean markRefunded(Long paymentId, String refundId) {
+        // the REFUNDED transition and its outbox row must commit together; the conditional UPDATE lets only one caller insert it
+        Boolean refunded = transactionTemplate.execute(status -> {
+            Instant now = clock.instant();
+            int rows = payments.markRefunded(paymentId, refundId, now,
+                    EnumSet.of(PaymentStatus.CAPTURED, PaymentStatus.REFUND_PENDING), PaymentStatus.REFUNDED);
+            if (rows == 0) return false;
+            outbox.save(newEvent(paymentId, OutboxEventType.PAYMENT_REFUNDED, now));
+            return true;
+        });
+        return Boolean.TRUE.equals(refunded);
     }
 
     public void markRefundPending(Long paymentId, String refundId) {

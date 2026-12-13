@@ -4,7 +4,9 @@ import com.airlinq.paymentservice.entity.Payment;
 import com.airlinq.paymentservice.entity.ProcessedWebhookEvent;
 import com.airlinq.paymentservice.exception.InvalidSignatureException;
 import com.airlinq.paymentservice.gateway.HmacSigner;
+import com.airlinq.paymentservice.enums.OutboxEventType;
 import com.airlinq.paymentservice.gateway.PaymentGateway;
+import com.airlinq.paymentservice.outbox.OutboxRelay;
 import com.airlinq.paymentservice.repository.PaymentRepository;
 import com.airlinq.paymentservice.repository.ProcessedWebhookEventRepository;
 import com.airlinq.paymentservice.service.impl.PaymentServiceImpl;
@@ -27,15 +29,17 @@ public class WebhookService {
     private final ProcessedWebhookEventRepository processedEvents;
     private final PaymentServiceImpl paymentService;
     private final PaymentStateStore stateStore;
+    private final OutboxRelay relay;
     private final Clock clock;
 
     public WebhookService(PaymentGateway gateway, PaymentRepository payments, ProcessedWebhookEventRepository processedEvents,
-                          PaymentServiceImpl paymentService, PaymentStateStore stateStore, Clock clock) {
+                          PaymentServiceImpl paymentService, PaymentStateStore stateStore, OutboxRelay relay, Clock clock) {
         this.gateway = gateway;
         this.payments = payments;
         this.processedEvents = processedEvents;
         this.paymentService = paymentService;
         this.stateStore = stateStore;
+        this.relay = relay;
         this.clock = clock;
     }
 
@@ -80,6 +84,7 @@ public class WebhookService {
         String gatewayPaymentId = refundEntity.path("payment_id").asString("");
         String refundId = refundEntity.path("id").asString(null);
         payments.findByGatewayPaymentId(gatewayPaymentId).map(Payment::getId)
-                .ifPresent(id -> stateStore.markRefunded(id, refundId));
+                .filter(id -> stateStore.markRefunded(id, refundId))
+                .ifPresent(id -> relay.deliverNow(id, OutboxEventType.PAYMENT_REFUNDED));
     }
 }

@@ -1,12 +1,10 @@
 # AirLinq — Booking Service (Orchestrated Saga, Idempotency & Booking Lifecycle)
 
-> Port: **5003** · Database: **airlinq_booking_db** · Registers with: **Eureka (8761)** · Public API through: **API Gateway (8080)** · Internal API: **payment-service only**
->
-> Build this **after** Pricing and Seat Service. **Before** Payment Service, which calls this service's internal confirm endpoint.
+> Port: **5003** · Database: **airlinq_booking_db** · Registers with: **Eureka (8761)** · Public API through: **API Gateway (8080)** · Kafka: consumes **`payment-events`**, publishes **`booking-events`** ([contract](../../docs/kafka-events.md))
 
-Booking is where the platform stops being a set of independent services and becomes a **distributed transaction**: one booking touches pricing (the price), flight-ops (the flight), seat-service (the inventory) and, next, payment-service (the money). There is no shared database and no 2-phase commit, so every step can fail independently, and the service has to stay correct anyway.
+Booking is where the platform stops being a set of independent services and becomes a **distributed transaction**: one booking touches pricing (the price), flight-ops (the flight), seat-service (the inventory) and payment-service (the money). There is no shared database and no 2-phase commit, so every step can fail independently, and the service has to stay correct anyway.
 
-This service is the **saga orchestrator**. It answers the questions an SDE-2 interviewer will ask about any booking/checkout system:
+This service is the **saga orchestrator**. How it handles the failure cases of a checkout:
 
 - What if the user double-clicks "Book"? → **Idempotency key** (+ request fingerprint), proven with 20 concurrent duplicates.
 - What if seat-service times out after holding the seats? → **Compensation** (release), with the intent persisted first.
@@ -14,29 +12,31 @@ This service is the **saga orchestrator**. It answers the questions an SDE-2 int
 - What if payment arrives after the booking expired? → **Re-hold** the seats if they're still free, otherwise **refund**.
 - What if the user cancels while the payment is being confirmed? → Conditional state transitions detect it; the seats are given back and a refund is flagged.
 - What if the service crashes mid-saga? → A recovery job fails stuck bookings and releases their seats.
+- What if a state change commits but the event about it is lost? → **Transactional outbox**: the event row is written in the same DB transaction as the transition, then relayed to Kafka.
+- What if Kafka delivers `PAYMENT_CAPTURED` twice? → Confirm is idempotent; rejections have a deterministic `eventId`, so a redelivery never produces a second event.
 
 ---
 
 ## Table of Contents
 
 1. [Scope](#1-scope)
-2. [What's new compared to the previous services](#2-whats-new-compared-to-the-previous-services)
+2. [Key design concepts](#2-key-design-concepts)
 3. [High Level Design (HLD)](#3-high-level-design-hld)
 4. [The saga step by step](#4-the-saga-step-by-step)
 5. [Booking state machine](#5-booking-state-machine)
 6. [Idempotency](#6-idempotency)
 7. [Failure handling and compensation](#7-failure-handling-and-compensation)
 8. [Payment confirmation and race conditions](#8-payment-confirmation-and-race-conditions)
-9. [Background jobs](#9-background-jobs)
-10. [Authorization and trust boundaries](#10-authorization-and-trust-boundaries)
-11. [Database design](#11-database-design)
-12. [Low Level Design (LLD)](#12-low-level-design-lld)
-13. [API contract](#13-api-contract)
-14. [Error codes](#14-error-codes)
-15. [Configuration](#15-configuration)
-16. [Testing](#16-testing)
-17. [Interview talking points](#17-interview-talking-points)
-18. [Known limitations and next steps](#18-known-limitations-and-next-steps)
+9. [Events (Kafka)](#9-events-kafka)
+10. [Background jobs](#10-background-jobs)
+11. [Authorization and trust boundaries](#11-authorization-and-trust-boundaries)
+12. [Database design](#12-database-design)
+13. [Low Level Design (LLD)](#13-low-level-design-lld)
+14. [API contract](#14-api-contract)
+15. [Error codes](#15-error-codes)
+16. [Configuration](#16-configuration)
+17. [Testing](#17-testing)
+18. [Design trade-offs](#18-design-trade-offs)
 
 ---
 
@@ -49,10 +49,11 @@ This service is the **saga orchestrator**. It answers the questions an SDE-2 int
 | Create booking from a price quote + passengers + chosen seats | Customer |
 | View own booking, list own bookings | Customer (admin can view any) |
 | Cancel (before payment, or confirmed bookings until 2 h before departure) | Customer |
-| Confirm booking after payment (incl. late payment) | payment-service (internal) |
+| Confirm booking after payment (incl. late payment) | `PAYMENT_CAPTURED` event from payment-service |
+| Publish booking lifecycle events (`BOOKING_*`, `PAYMENT_REJECTED`) | Outbox relay → `booking-events` |
 | Expire unpaid bookings, recover stuck sagas, retry seat-service calls | System jobs |
 
-**Out of scope:** charging money and refunds (payment-service; this service only flags `refundRequired`), tickets/boarding passes, notifications, infants on lap.
+**Out of scope:** charging money and refunds (payment-service; this service flags `refundRequired` and emits `PAYMENT_REJECTED`), tickets/boarding passes, sending notifications (notification-service consumes `booking-events`), infants on lap.
 
 **Dependencies**
 
@@ -62,12 +63,14 @@ This service is the **saga orchestrator**. It answers the questions an SDE-2 int
 | flight-ops-service | `GET /api/flight-instance/{id}` | Still sellable? Departure time (passenger ages, cancellation window) |
 | seat-service | `GET /api/seat-instances/flight-instance/{id}?cabinClass=` | Seats belong to the quoted cabin and look free |
 | seat-service (internal) | `hold`, `confirm`, `release`, `cancel` | The inventory saga steps |
+| payment-service (internal) | `POST /internal/payments/refunds` | Refund a cancelled paid booking |
+| Kafka | consume `payment-events`, produce `booking-events` | Payment → booking hand-off; lifecycle fan-out |
 
-**Consumer:** payment-service → `GET /internal/bookings/{ref}`, `POST /internal/bookings/{ref}/confirm`.
+**Callers:** payment-service → `GET /internal/bookings/{ref}` (amount/status before taking money). `POST /internal/bookings/{ref}/confirm` stays for manual replay of dead-lettered records.
 
 ---
 
-## 2. What's new compared to the previous services
+## 2. Key design concepts
 
 | Concept | Where | Why it matters |
 |---|---|---|
@@ -78,6 +81,8 @@ This service is the **saga orchestrator**. It answers the questions an SDE-2 int
 | **Distinguishing "no" from "unknown"** | `FeignConfig` keeps downstream error codes | 409 = definitive (no undo), timeout/5xx = unknown (undo) |
 | **State machine via conditional UPDATEs** | `BookingRepository` | Payment vs expiry vs cancel races have exactly one winner |
 | **Recovery jobs** | `BookingMaintenanceJobs` | The saga finishes even if the request that started it died |
+| **Transactional outbox** | `booking_outbox`, `BookingStateStore`, `OutboxRelay` | Every transition and its event commit atomically; no dual write |
+| **Idempotent Kafka consumer + DLT** | `PaymentEventListener`, `KafkaConfig` | At-least-once delivery is safe; poison/failed records are parked, not lost |
 | **Server-side price** | Amount comes from the quote, never the client | Tamper-proof pricing |
 
 ---
@@ -96,11 +101,15 @@ Customer ──/api/bookings/**──>                                          
             (quote = price)   (flight status)     (/internal: hold/confirm/     │
                                                     release/cancel)             │
                                                                                 │
-Payment Service :5010 ──/internal/bookings/{ref}/confirm (not via gateway)─────┘
-                                              │
-                                              v
-                                   MySQL airlinq_booking_db
-                                   (bookings, booking_passengers)
+Payment Service :5010 ──GET /internal/bookings/{ref} (not via gateway)─────────┘
+       │                                      │
+       │ payment-events                       v
+       │ (PAYMENT_CAPTURED)         MySQL airlinq_booking_db
+       v                            (bookings, booking_passengers, booking_outbox)
+    Kafka ──> PaymentEventListener ──> confirm          │
+       ^                                                │ OutboxRelay (1 s)
+       └──────────────── booking-events <───────────────┘
+                (BOOKING_*, PAYMENT_REJECTED) ──> payment-service, notification-service
 ```
 
 ### Why orchestration, not choreography?
@@ -112,7 +121,7 @@ Payment Service :5010 ──/internal/bookings/{ref}/confirm (not via gateway)�
 | Debugging a stuck booking | Read one row (`status`, `seat_sync_action`, `failure_reason`) | Correlate events across services |
 | Coupling | Orchestrator knows the participants | Looser |
 
-For a checkout with 4 participants and strict ordering (price → seats → money), orchestration is simpler to reason about and to explain. Choreography (Kafka events) fits the *post-confirmation* fan-out (notifications, loyalty points), which is the roadmap's optional step.
+For a checkout with 4 participants and strict ordering (price → seats → money), orchestration is simpler to reason about and to explain. Events are used where the caller should not wait or be coupled: payment → booking (`PAYMENT_CAPTURED`) and the post-transition fan-out (`booking-events` to payment-service and notification-service). The booking saga itself is still orchestrated here.
 
 ---
 
@@ -132,7 +141,7 @@ POST /api/bookings   (Idempotency-Key: 7f3c...)
       ok         ──> PAYMENT_PENDING, expiresAt = min(now + 10 min, hold expiry)
       409        ──> FAILED (SEATS_UNAVAILABLE); nothing held, nothing to undo
       timeout/5xx──> FAILED + seat_sync_action = RELEASE, then release()  (compensation)
- 5. Customer pays ──> payment-service ──> POST /internal/bookings/{ref}/confirm
+ 5. Customer pays ──> payment-service ──> PAYMENT_CAPTURED (Kafka) ──> confirm (§8)
 ```
 
 **Price integrity:** the body carries a `quoteId`, never an amount. The amount, cabin, fare and flight all come from pricing-service's quote, read server-side with the caller's identity (someone else's quote is a 404).
@@ -176,7 +185,7 @@ The row count tells the caller whether it won. Payment confirm, expiry job and u
 | `request_hash` (SHA-256 of the normalised body) | Same key + different body = client bug → `422`, not a silent wrong replay |
 | Insert **before** calling seat-service | The key is claimed before any side effect, so a duplicate never reaches seat-service |
 
-**Concurrent duplicates:** 20 identical requests arrive together. All pass step 1 (nothing stored yet), all validate, all try to INSERT. InnoDB lets one insert through; the others block on the unique index until it commits, then get a duplicate-key error, re-read the winner and **replay it**. Result: 1 booking, 1 seat hold, 20 identical responses (1 × `201`, 19 × `200 Idempotent-Replayed`). This is tested (§16).
+**Concurrent duplicates:** 20 identical requests arrive together. All pass step 1 (nothing stored yet), all validate, all try to INSERT. InnoDB lets one insert through; the others block on the unique index until it commits, then get a duplicate-key error, re-read the winner and **replay it**. Result: 1 booking, 1 seat hold, 20 identical responses (1 × `201`, 19 × `200 Idempotent-Replayed`). This is tested (§17).
 
 Keys are scoped per user (two users can use the same key value) and kept with the booking (no TTL table needed at this scale).
 
@@ -216,21 +225,21 @@ The same pattern is used for user cancellation (`CANCELLED` + `RELEASE` or `CANC
 
 ## 8. Payment confirmation and race conditions
 
-`POST /internal/bookings/{ref}/confirm { paymentId, amount }`, called by payment-service:
+`BookingConfirmationService.confirm(ref, paymentId, amount)`, driven by a `PAYMENT_CAPTURED` event (or `POST /internal/bookings/{ref}/confirm` for manual replay). Every "refund" outcome below becomes a `PAYMENT_REJECTED` event (§9.2):
 
 ```text
 already CONFIRMED with this paymentId  → return it (idempotent)
-already CONFIRMED with another payment → 409 ALREADY_CONFIRMED_BY_ANOTHER_PAYMENT (refund the 2nd)
-not PAYMENT_PENDING / EXPIRED          → 409 BOOKING_NOT_CONFIRMABLE_<status> (refund)
-amount ≠ booking total                 → 409 AMOUNT_MISMATCH (refund)
+already CONFIRMED with another payment → ALREADY_CONFIRMED_BY_ANOTHER_PAYMENT (refund the 2nd)
+not PAYMENT_PENDING / EXPIRED          → BOOKING_NOT_CONFIRMABLE_<status> (refund)
+amount ≠ booking total                 → AMOUNT_MISMATCH (refund)
 
 1. seat-service confirm (HELD → BOOKED)
      HOLD_LOST? (hold expired and was released) → re-hold with the same ref, then confirm
-     re-hold says SEATS_UNAVAILABLE           → FAILED, refundRequired, 409 SEATS_LOST_AFTER_PAYMENT
-2. UPDATE ... SET CONFIRMED WHERE status IN (PAYMENT_PENDING, EXPIRED)
+     re-hold says SEATS_UNAVAILABLE           → FAILED, refundRequired, SEATS_LOST_AFTER_PAYMENT
+2. UPDATE ... SET CONFIRMED WHERE status IN (PAYMENT_PENDING, EXPIRED)   (+ BOOKING_CONFIRMED outbox row)
      0 rows? re-read:
        CONFIRMED by this payment → idempotent success (concurrent duplicate confirm)
-       CANCELLED meanwhile       → seats are BOOKED for a dead booking: CANCEL them, refundRequired, 409
+       CANCELLED meanwhile       → seats are BOOKED for a dead booking: CANCEL them, refundRequired, reject
 ```
 
 **Why seats first, booking second?** If the booking were marked `CONFIRMED` first and the seat confirm then failed, a confirmed booking would have no seat. Confirming seats first means the worst case is "seats booked, booking not confirmed", which step 2's fallback repairs (cancel the seats, refund).
@@ -241,11 +250,64 @@ amount ≠ booking total                 → 409 AMOUNT_MISMATCH (refund)
 | Expiry job releases seats, someone else books them, then payment arrives | `FAILED`, `refundRequired` |
 | Payment confirms seats, expiry job runs before booking update | Job's `release` only frees `HELD` seats (ours are `BOOKED`) → no effect; booking update from `EXPIRED` succeeds |
 | User cancels while confirm is in flight | Booking update matches 0 rows → seats cancelled, refund flagged (tested) |
-| Webhook and client both trigger confirm | One wins the update; the other re-reads `CONFIRMED` with the same paymentId → success |
+| `PAYMENT_CAPTURED` redelivered (consumer crash before offset commit) | Second confirm sees `CONFIRMED` with the same paymentId → success, no second event |
 
 ---
 
-## 9. Background jobs
+## 9. Events (Kafka)
+
+Topics, keys, payload fields and DLT naming are defined once in [docs/kafka-events.md](../../docs/kafka-events.md). Values are plain JSON strings (no Java type headers), keyed by `bookingRef`, so all events of one booking land on one partition.
+
+### 9.1 Publishing: transactional outbox
+
+Writing the DB row and then calling Kafka is a dual write: a crash between the two loses the event (or, the other way round, publishes a change that rolled back). Instead:
+
+```text
+BookingStateStore.markConfirmed(id, paymentId)          one DB transaction
+  UPDATE bookings SET status='CONFIRMED' ... WHERE id=? AND status IN (...)
+  rows > 0 ?  re-read the row  ->  INSERT booking_outbox (BOOKING_CONFIRMED, payload JSON, PENDING)
+COMMIT
+
+OutboxRelay (every 1 s, outside any transaction)
+  SELECT due PENDING ids  ->  claim each: UPDATE ... SET locked_by=me, locked_until=now+30s
+                                          WHERE id=? AND status='PENDING' AND lease free
+  kafka.send("booking-events", key=bookingRef, payload).get(10 s)   (acks=all, idempotent producer)
+    ok      -> UPDATE status='SENT'                      WHERE id=? AND locked_by=me
+    failure -> attempts+1, next_attempt_at = now + 1s·2^(n-1) (max 5 min); DEAD after 30 attempts
+```
+
+| Transition | Event | Notable fields |
+|---|---|---|
+| `markConfirmed` | `BOOKING_CONFIRMED` | `paymentRef` |
+| `markCancelled` | `BOOKING_CANCELLED` | `refundRequired`, `paymentRef` (if paid) |
+| `markExpired` | `BOOKING_EXPIRED` | |
+| `markFailed` | `BOOKING_FAILED` | `reason` (e.g. `SEATS_UNAVAILABLE`, `ABANDONED`) |
+| payment can't be applied | `PAYMENT_REJECTED` | `paymentRef`, `reason`, `refundRequired=true` |
+
+- Events are only written when the conditional UPDATE matched (`rows > 0`). Because each transition can win at most once, a random UUID `eventId` is enough; no duplicate state-change events are produced.
+- The payload is built from the row re-read **after** the UPDATE in the same transaction (the bulk UPDATE clears the persistence context), so it carries the new status, `paymentId` and `failureReason`.
+- `markPaymentPending`, seat-sync and refund bookkeeping updates emit nothing.
+- Several instances can run the relay: the lease claim is a conditional UPDATE, so only one instance sends a row at a time. A crash after send but before `SENT` re-sends after the lease expires: delivery is **at-least-once**, consumers dedupe on `eventId`.
+
+### 9.2 Consuming `payment-events` (group `booking-service`)
+
+`PaymentEventListener`, per record (offset committed after the handler returns, `ack-mode: record`):
+
+| Input / outcome | Action |
+|---|---|
+| `PAYMENT_CAPTURED`, confirm succeeds (incl. idempotent repeat) | Done; `BOOKING_CONFIRMED` comes from the outbox write in the transition |
+| `PAYMENT_CAPTURED`, `RefundRequiredException` | Insert `PAYMENT_REJECTED` outbox row, `eventId = PAYMENT_REJECTED:<paymentRef>` (own transaction); unique-key violation on redelivery is ignored |
+| Unknown booking (`ResourceNotFoundException`), unparseable JSON, missing fields (`INVALID_PAYMENT_EVENT`) | Not retryable → dead-letter immediately |
+| Anything else (seat-service down, DB error) | Retried in place: 1 s, 2 s, 4 s … max 30 s, 6 retries → dead-letter |
+| Any other `eventType` (e.g. `PAYMENT_REFUNDED`) | Ignored |
+
+Dead-letter topic: `payment-events.booking-service.DLT` (`DefaultErrorHandler` + `DeadLetterPublishingRecoverer`, original headers and exception kept). A parked record can be replayed with `POST /internal/bookings/{ref}/confirm`, which runs the same idempotent confirm.
+
+**Idempotency end to end:** confirm is idempotent per `paymentId`; the rejection `eventId` is deterministic and unique in `booking_outbox`; the outbox relay may re-send, and downstream consumers dedupe on `eventId`.
+
+---
+
+## 10. Background jobs
 
 `BookingMaintenanceJobs` (every 30 s, batch of 100):
 
@@ -260,18 +322,19 @@ Safe on N instances without a distributed lock: transitions are conditional (one
 
 ---
 
-## 10. Authorization and trust boundaries
+## 11. Authorization and trust boundaries
 
 | Endpoint | Who | Rule |
 |---|---|---|
 | `POST /api/bookings` | Any authenticated user | Quote must be theirs (pricing enforces) |
 | `GET /api/bookings/{ref}`, `POST .../cancel` | Owner (admin can read) | Someone else's booking → **404** (no enumeration) |
 | `GET /api/bookings/my` | Owner | Own bookings only |
-| `/internal/bookings/**` | payment-service | Not routed by the gateway; network boundary (mTLS in production) |
+| `/internal/bookings/**` | payment-service (`GET`), operators (confirm replay) | Not routed by the gateway; network boundary (mTLS in production) |
+| `payment-events` consumer | payment-service (producer) | Trusted internal topic; amount is still checked against the booking total |
 
 ---
 
-## 11. Database design
+## 12. Database design
 
 ### `bookings`
 
@@ -297,24 +360,38 @@ Safe on N instances without a distributed lock: transitions are conditional (one
 
 `first_name`, `last_name`, `date_of_birth`, `gender`, `passenger_type` (derived), `seat_instance_id`, `seat_number` — `UNIQUE (booking_id, seat_instance_id)`.
 
+### `booking_outbox`
+
+| Column | Notes |
+|---|---|
+| `event_id` | `UNIQUE`; UUID, or `PAYMENT_REJECTED:<paymentRef>` (dedupes rejections) |
+| `booking_id`, `booking_ref` | `booking_ref` is the Kafka key |
+| `event_type`, `payload` (TEXT JSON) | Payload is final at insert time; the relay sends it verbatim |
+| `status` (`PENDING`/`SENT`/`DEAD`), `attempts`, `next_attempt_at`, `last_error` | Retry with backoff |
+| `locked_by`, `locked_until` | Lease, so concurrent relays never send the same row at once |
+
+Index `idx_booking_outbox_due (status, next_attempt_at)` serves the relay's poll. Enum columns are `VARCHAR`, not MySQL `ENUM`, so adding a value needs no table rebuild.
+
 ---
 
-## 12. Low Level Design (LLD)
+## 13. Low Level Design (LLD)
 
 ```text
 com.airlinq.bookingservice
 ├── client/            PricingClient, FlightClient, SeatClient (+ dto/: QuoteResponse, SeatCommands, ...)
-├── config/            FeignConfig (keeps downstream error codes), BookingProperties, Security, header auth
-├── controller/        BookingController (public), InternalBookingController (payment-service)
-├── entity/            Booking, BookingPassenger
-├── enums/             BookingStatus, SeatSyncAction, PassengerType, Gender
+├── config/            FeignConfig (keeps downstream error codes), KafkaConfig (topic, retry + DLT), BookingProperties, Security
+├── controller/        BookingController (public), InternalBookingController (payment view, confirm replay)
+├── entity/            Booking, BookingPassenger, BookingOutboxEvent
+├── enums/             BookingStatus, SeatSyncAction, PassengerType, Gender, BookingEventType, OutboxStatus
+├── event/             BookingEvent, PaymentEvent (JSON contract), PaymentEventListener
 ├── exception/         DownstreamConflictException, IdempotencyKeyMismatchException, RefundRequiredException, ...
-├── repository/        BookingRepository (all conditional transitions)
+├── outbox/            BookingOutbox (writes rows), OutboxRelay (claim, send, retry), OutboxScheduler
+├── repository/        BookingRepository (all conditional transitions), BookingOutboxRepository (lease claim)
 ├── scheduler/         BookingMaintenanceJobs
 └── service/
     ├── BookingService / impl          create (saga), get, list, cancel
     ├── BookingConfirmationService / impl  confirm after payment, payment view
-    ├── BookingStateStore              each transition in its own short transaction
+    ├── BookingStateStore              each transition + its outbox event in one short transaction
     ├── SeatSync                       execute + clear pending seat actions
     ├── PassengerRules, RequestFingerprint, BookingRefGenerator, BookingMapper
 ```
@@ -323,9 +400,9 @@ Design choices worth naming: **orchestrator** (saga), **state pattern via data**
 
 ---
 
-## 13. API contract
+## 14. API contract
 
-### 13.1 Public (through the gateway)
+### 14.1 Public (through the gateway)
 
 | Method | Path | Description |
 |---|---|---|
@@ -368,14 +445,25 @@ Content-Type: application/json
 }
 ```
 
-### 13.2 Internal (payment-service; not routed by the gateway)
+### 14.2 Internal (not routed by the gateway)
 
 | Method | Path | Body | Result |
 |---|---|---|---|
 | `GET` | `/internal/bookings/{ref}` | — | `{bookingRef, userId, status, totalAmount, currency, expiresAt, paymentId, refundRequired}` |
-| `POST` | `/internal/bookings/{ref}/confirm` | `{ "paymentId": "pay_ABC", "amount": 9750.00 }` | `200` booking, or `409` with `fieldErrors.refundRequired = "true"` |
+| `POST` | `/internal/bookings/{ref}/confirm` | `{ "paymentId": "pay_ABC", "amount": 9750.00 }` | `200` booking, or `409` with `fieldErrors.refundRequired = "true"`. Manual replay of a dead-lettered `PAYMENT_CAPTURED`; payment-service uses the event |
 
-### 13.3 Gateway route
+### 14.3 Events
+
+Consumes `payment-events` (`PAYMENT_CAPTURED`), produces `booking-events` (`BOOKING_CONFIRMED`, `BOOKING_CANCELLED`, `BOOKING_EXPIRED`, `BOOKING_FAILED`, `PAYMENT_REJECTED`). See §9 and [docs/kafka-events.md](../../docs/kafka-events.md).
+
+```json
+{"eventId":"PAYMENT_REJECTED:pay_1","eventType":"PAYMENT_REJECTED","occurredAt":"2026-12-13T14:58:08Z","bookingRef":"AQ7K2M9P",
+ "userId":42,"contactEmail":"asha@example.com","flightNumber":"AQ101","departureUtc":"2027-01-12T03:30:00Z",
+ "totalAmount":9750.00,"currency":"INR","passengerCount":2,"paymentRef":"pay_1","refundRequired":true,
+ "reason":"BOOKING_NOT_CONFIRMABLE_CANCELLED"}
+```
+
+### 14.4 Gateway route
 
 ```yaml
 - id: booking-service
@@ -387,7 +475,7 @@ Content-Type: application/json
 
 ---
 
-## 14. Error codes
+## 15. Error codes
 
 | HTTP | Code | When |
 |---|---|---|
@@ -399,13 +487,13 @@ Content-Type: application/json
 | 409 | `SEATS_UNAVAILABLE` (+ per-seat details) | Seats taken; nothing held |
 | 409 | `QUOTE_EXPIRED`, `FLIGHT_INSTANCE_NOT_SELLABLE`, `FLIGHT_ALREADY_DEPARTED` | Business state |
 | 409 | `CANCELLATION_WINDOW_CLOSED`, `BOOKING_NOT_CANCELLABLE`, `BOOKING_CHANGED_CONCURRENTLY` | Cancel rules / race |
-| 409 | `SEATS_LOST_AFTER_PAYMENT`, `ALREADY_CONFIRMED_BY_ANOTHER_PAYMENT`, `AMOUNT_MISMATCH`, `BOOKING_NOT_CONFIRMABLE_<STATUS>` | Payment can't be applied → refund |
+| 409 | `SEATS_LOST_AFTER_PAYMENT`, `ALREADY_CONFIRMED_BY_ANOTHER_PAYMENT`, `AMOUNT_MISMATCH`, `BOOKING_NOT_CONFIRMABLE_<STATUS>` | Payment can't be applied → refund (also the `reason` of `PAYMENT_REJECTED`) |
 | 422 | `IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST` | Same key, different body |
 | 503 | `SEAT_SERVICE_UNAVAILABLE`, `PRICING_SERVICE_UNAVAILABLE`, `FLIGHT_SERVICE_UNAVAILABLE`, `DEPENDENCY_UNAVAILABLE` | Dependency down (booking marked FAILED and compensated where needed) |
 
 ---
 
-## 15. Configuration
+## 16. Configuration
 
 ```yaml
 server.port: 5003
@@ -420,20 +508,39 @@ booking:
     enabled: true
     interval: 30s
     batch-size: 100
+  outbox:
+    enabled: true
+    interval: 1s               # relay poll
+    batch-size: 50
+    max-attempts: 30           # then DEAD
+    lease: 30s                 # claim; must exceed send-timeout
+    send-timeout: 10s          # wait for the broker ack
+    base-backoff: 1s           # 1s, 2s, 4s ... capped
+    max-backoff: 5m
+
+spring.kafka:
+  bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092}
+  producer: { acks: all, enable.idempotence: true, String key/value }
+  consumer: { group-id: booking-service, auto-offset-reset: earliest, String key/value }
+  listener: { ack-mode: record }
+
+kafka.topics: { payment-events: payment-events, booking-events: booking-events }
 ```
+
+`booking-events` (3 partitions) and `payment-events.booking-service.DLT` are declared as `NewTopic` beans.
 
 Feign timeouts are 2 s connect / 3 s read per dependency: a slow dependency fails fast into the "unknown outcome" path instead of holding the user's request.
 
 ---
 
-## 16. Testing
+## 17. Testing
 
 ```bash
-# with DB_PASSWORD set: runs the MySQL-backed saga tests (downstream services mocked)
+# with DB_PASSWORD set: runs the MySQL-backed saga tests (downstream services and KafkaTemplate mocked, no broker)
 ./mvnw -pl services/booking-service test
 ```
 
-**18 tests, 0 failures**, stable over repeated runs (includes `refundRequestFailingDuringCancelIsRetriedByTheJob`).
+**24 tests, 0 failures.** Listener containers are not started in tests; the listener method is called directly with JSON strings.
 
 | Test | Proves |
 |---|---|
@@ -449,34 +556,26 @@ Feign timeouts are 2 s connect / 3 s read per dependency: a slow dependency fail
 | `latePaymentAfterExpiryReHoldsFreeSeatsAndConfirms` | EXPIRED + HOLD_LOST → re-hold → CONFIRMED |
 | `latePaymentWhenSeatsAreGoneFailsAndRequiresRefund` | Re-hold fails → FAILED, refundRequired |
 | `cancellingConfirmedBookingFreesSeatsAndFlagsRefund` | CONFIRMED → CANCELLED, seats cancelled, refund flagged; cancel is idempotent |
+| `refundRequestFailingDuringCancelIsRetriedByTheJob` | Refund request failure is retried by the job |
 | `paymentForAlreadyCancelledBookingIsRejectedWithoutTouchingSeats` | Fast rejection, no seat calls |
 | `userCancelLandingWhilePaymentConfirmIsInFlightGivesSeatsBackAndRequiresRefund` | The race in §8: seats cancelled, refund flagged, no pending action left |
 | `bookingStuckInInitiatedIsFailedAndItsSeatsReleased` | Crash recovery job |
-
-**Manual end-to-end (Postman, everything running):** quote (pricing) → seat map (seat) → `POST /api/bookings` with `Idempotency-Key` → resend same → `200 Idempotent-Replayed` → `GET /api/bookings/{ref}` → cancel → seat-service shows the seats `AVAILABLE` again.
-
----
-
-## 17. Interview talking points
-
-- **"Design checkout for an airline / ticketing system."** Walk §3–§5: orchestrated saga, states, why no 2PC.
-- **"User double-clicks Pay/Book."** Idempotency key + unique constraint + fingerprint; insert before side effects; 20-thread proof (§6).
-- **"Seat-service timed out. Did the hold happen?"** Unknown ≠ no; compensate with an idempotent release; intent persisted first (§7).
-- **"Your compensation call failed too."** Pending action column + retry job; TTL as last defence (§7.2).
-- **"Payment succeeded after the booking expired."** Re-hold or refund; table of interleavings (§8).
-- **"Why confirm seats before the booking?"** Failure ordering: prefer the repairable inconsistency (§8).
-- **"How do jobs run on 3 instances?"** Conditional transitions + idempotent calls instead of a distributed lock (§9).
-- **"Can the client change the price?"** No: price comes from a server-side quote lookup (§4).
+| `everyTransitionWritesExactlyOneMatchingOutboxEvent` | CONFIRMED / CANCELLED / EXPIRED / FAILED each write exactly one event with fresh fields (paymentRef, reason, ISO time) |
+| `paymentCapturedEventConfirmsBookingOnceEvenWhenDeliveredTwice` | `PAYMENT_CAPTURED` ×2 → CONFIRMED, one `BOOKING_CONFIRMED` |
+| `capturedPaymentForCancelledBookingIsRejectedOnceEvenWhenDeliveredTwice` | ×2 → one `PAYMENT_REJECTED:pay_1` with reason and `refundRequired` |
+| `otherPaymentEventsAreIgnoredAndUnknownBookingsAreNotRetried` | Unknown eventType/fields ignored; unknown booking and bad JSON throw non-retryable errors |
+| `relayPublishesPendingEventsKeyedByBookingRefAndMarksThemSent` | Sent to `booking-events` with key = bookingRef, row `SENT` |
+| `brokerFailureReschedulesEventInsteadOfMarkingItSent` | Broker failure → still `PENDING`, attempts+1, later `next_attempt_at`, error recorded |
 
 ---
 
-## 18. Known limitations and next steps
+## 18. Design trade-offs
 
-| Limitation | Next step |
+| Trade-off | Reasoning |
 |---|---|
-| Refunds | Done with payment-service: 409 responses are refunded by payment-service itself; cancelled paid bookings are pushed via `POST /internal/payments/refunds` (`RefundRequester` + retry job) |
-| `/internal/**` trusts the network | mTLS or signed service tokens |
-| No notification on confirm/cancel | Publish `BookingConfirmed` / `BookingCancelled` (Kafka, optional roadmap step) |
-| Cancellation refund is all-or-nothing | Fare rules (refundable / change fee) from pricing |
-| Idempotency keys kept forever | Archive/TTL policy if volume requires |
-| `ddl-auto: update` | Flyway migrations (platform-wide) |
+| `/internal/**` trusts the network | Not routed by the gateway; service-to-service auth (mTLS) is a platform concern |
+| A retried outbox row can be overtaken by a later event of the same booking | Only happens after a failed send; consumers key off `eventId`/`eventType`, not arrival order |
+| `SENT` outbox rows are kept | Audit trail; small rows, purge by `created_at` if volume requires |
+| Cancellation refund is all-or-nothing | Fare rules (refundable / change fee) are not modelled in pricing |
+| Idempotency keys kept forever | One row per booking anyway; no TTL table at this scale |
+| `ddl-auto: update` | Same as every service in the repo; no migration tool |

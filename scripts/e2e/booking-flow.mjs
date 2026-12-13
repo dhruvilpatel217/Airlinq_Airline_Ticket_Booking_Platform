@@ -6,6 +6,7 @@
  *   admin    : cities, airports, approves the airline
  *   owner    : airline, aircraft, flight, schedule, flight instances, seat map, seats, fares, baggage
  *   customer : search, lowest fare, seat map, quote, booking (idempotent), pay, verify, cancel -> refund
+ *   async    : payment -> Kafka -> booking confirmation, and the customer's notifications
  *   + negative checks: a second customer can't book the same seats, forged webhook rejected,
  *     internal APIs not reachable through the gateway.
  *
@@ -31,6 +32,17 @@ const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
 const rnd = (n, alphabet = LETTERS) => Array.from({ length: n }, () => alphabet[Math.floor(Math.random() * alphabet.length)]).join('');
 const isoDate = (daysFromToday) => new Date(Date.now() + daysFromToday * 86_400_000).toISOString().slice(0, 10);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Kafka flows are asynchronous: poll until the condition holds or time out.
+async function eventually(load, isDone, { timeoutMs = 20_000, intervalMs = 500 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  let value = await load();
+  while (!isDone(value) && Date.now() < deadline) {
+    await sleep(intervalMs);
+    value = await load();
+  }
+  return value;
+}
 
 let stepNo = 0;
 async function step(name, fn) {
@@ -114,10 +126,16 @@ const [origin, destination] = await step('admin creates 2 cities and 2 airports'
 
 // ------------------------------------------------------------------ owner: airline + fleet
 const airline = await step('owner registers airline, admin approves it', async () => {
-  const { body } = await api('POST', '/api/airline', {
-    token: owner.token,
-    body: { name: `E2E Air ${RUN}`, code: rnd(2, LETTERS + '23456789'), icaoCode: rnd(3), contactEmail: owner.email, contactPhone: '+919800000002', countryCode: 'IN' },
-  });
+  // 2-letter airline codes are a small space; earlier runs may have taken this one
+  let body;
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    ({ body } = await api('POST', '/api/airline', {
+      token: owner.token, expect: [201, 409],
+      body: { name: `E2E Air ${RUN}`, code: rnd(2, LETTERS + '23456789'), icaoCode: rnd(3), contactEmail: owner.email, contactPhone: '+919800000002', countryCode: 'IN' },
+    }));
+    if (body.id) break;
+  }
+  assert(body.id, `airline created, got ${body.code}: ${body.message}`);
   await api('POST', `/api/airline/${body.id}/approve`, { token: admin.token, body: { reason: 'E2E: documents verified' } });
   const { body: approved } = await api('GET', '/api/airline/admin', { token: owner.token });
   assert(approved.status === 'APPROVED', `airline APPROVED, got ${approved.status}`);
@@ -245,7 +263,7 @@ await step('a second customer cannot take the same seats', async () => {
   assert(body.code === 'SEATS_UNAVAILABLE', `SEATS_UNAVAILABLE, got ${body.code}`);
 });
 
-const payment = await step('customer pays: order -> checkout -> signature verified -> booking confirmed', async () => {
+const payment = await step('customer pays: order -> checkout -> signature verified -> confirmed via Kafka', async () => {
   const { body: order } = await api('POST', '/api/payments/orders', { token: customer.token, body: { bookingRef: booking.bookingRef } });
   const { body: sameOrder } = await api('POST', '/api/payments/orders', { token: customer.token, body: { bookingRef: booking.bookingRef } });
   assert(order.gatewayOrderId === sameOrder.gatewayOrderId, 'one open order per booking');
@@ -255,13 +273,21 @@ const payment = await step('customer pays: order -> checkout -> signature verifi
   });
   const { body: verified } = await api('POST', '/api/payments/verify', { token: customer.token, body: checkout });
   assert(verified.status === 'CAPTURED', `CAPTURED, got ${verified.status}`);
-  assert(verified.bookingOutcome === 'CONFIRMED', `booking CONFIRMED, got ${verified.bookingOutcome}`);
-  console.log(`        payment ${verified.paymentRef}: INR ${verified.amount} captured`);
-  return verified;
+  const started = Date.now();
+  const settled = await eventually(
+    async () => (await api('GET', `/api/payments/${verified.paymentRef}`, { token: customer.token })).body,
+    (p) => p.bookingOutcome !== 'PENDING',
+  );
+  assert(settled.bookingOutcome === 'CONFIRMED', `booking CONFIRMED, got ${settled.bookingOutcome}`);
+  console.log(`        payment ${verified.paymentRef}: INR ${verified.amount} captured, booking confirmed via Kafka in ${Date.now() - started} ms`);
+  return settled;
 });
 
 await step('booking is CONFIRMED and both seats are BOOKED', async () => {
-  const { body } = await api('GET', `/api/bookings/${booking.bookingRef}`, { token: customer.token });
+  const body = await eventually(
+    async () => (await api('GET', `/api/bookings/${booking.bookingRef}`, { token: customer.token })).body,
+    (b) => b.status === 'CONFIRMED',
+  );
   assert(body.status === 'CONFIRMED', `CONFIRMED, got ${body.status}`);
   const { body: seatMap } = await api('GET', `/api/seat-instances/flight-instance/${instance.id}?cabinClass=ECONOMY`, { token: customer.token });
   const ours = seatMap.filter((s) => s.id === seats[0].id || s.id === seats[1].id).map((s) => s.status);
@@ -273,12 +299,28 @@ await step('customer cancels: seats freed, payment refunded', async () => {
   assert(body.status === 'CANCELLED' && body.refundRequired, 'CANCELLED with refund');
   const { body: seatMap } = await api('GET', `/api/seat-instances/flight-instance/${instance.id}?cabinClass=ECONOMY`, { token: customer.token });
   assert(seatMap.filter((s) => s.status === 'AVAILABLE').length === 24, 'all 24 economy seats available again');
-  let refunded = null;
-  for (let i = 0; i < 20 && refunded?.status !== 'REFUNDED'; i++) {
-    ({ body: refunded } = await api('GET', `/api/payments/${payment.paymentRef}`, { token: customer.token }));
-    if (refunded.status !== 'REFUNDED') await sleep(500);
-  }
+  const refunded = await eventually(
+    async () => (await api('GET', `/api/payments/${payment.paymentRef}`, { token: customer.token })).body,
+    (p) => p.status === 'REFUNDED',
+  );
   assert(refunded.status === 'REFUNDED', `payment REFUNDED, got ${refunded.status}`);
+});
+
+await step('customer is notified: confirmed, cancelled, refunded (Kafka -> notification-service)', async () => {
+  const expected = ['BOOKING_CONFIRMED', 'BOOKING_CANCELLED', 'PAYMENT_REFUNDED'];
+  const typesFor = (list) => list.filter((n) => n.bookingRef === booking.bookingRef).map((n) => n.type);
+  const mine = await eventually(
+    async () => (await api('GET', '/api/notifications/my', { token: customer.token })).body,
+    (list) => expected.every((t) => typesFor(list).includes(t)),
+  );
+  const types = typesFor(mine);
+  assert(expected.every((t) => types.includes(t)), `notifications ${expected}, got ${types}`);
+  assert(types.length === new Set(types).size, `no duplicate notifications, got ${types}`);
+  const wrongRecipient = mine.filter((n) => n.bookingRef === booking.bookingRef && n.recipient !== customer.email);
+  assert(wrongRecipient.length === 0, `all sent to ${customer.email}, got ${wrongRecipient.map((n) => `${n.type}->${n.recipient}`)}`);
+  const { body: rivals } = await api('GET', '/api/notifications/my', { token: rival.token });
+  assert(typesFor(rivals).length === 0, 'a customer only sees their own notifications');
+  console.log(`        notifications: ${types.join(', ')}`);
 });
 
 // ------------------------------------------------------------------ security edges

@@ -33,6 +33,26 @@ spring:
           seat-service:
             connectTimeout: 2000
             readTimeout: 3000
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092}
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true
+    consumer:
+      group-id: booking-service
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    listener:
+      ack-mode: record
+
+kafka:
+  topics:
+    payment-events: payment-events
+    booking-events: booking-events
 
 booking:
   payment-window: 10m
@@ -43,6 +63,15 @@ booking:
     enabled: true
     interval: 30s
     batch-size: 100
+  outbox:
+    enabled: true
+    interval: 1s
+    batch-size: 50
+    max-attempts: 30
+    lease: 30s
+    send-timeout: 10s
+    base-backoff: 1s
+    max-backoff: 5m
 
 eureka:
   client:

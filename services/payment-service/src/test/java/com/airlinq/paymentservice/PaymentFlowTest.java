@@ -2,7 +2,6 @@ package com.airlinq.paymentservice;
 
 import com.airlinq.paymentservice.client.BookingClient;
 import com.airlinq.paymentservice.client.dto.BookingView;
-import com.airlinq.paymentservice.client.dto.ConfirmBookingCommand;
 import com.airlinq.paymentservice.dto.request.CreateOrderRequest;
 import com.airlinq.paymentservice.dto.request.RefundRequest;
 import com.airlinq.paymentservice.dto.request.VerifyPaymentRequest;
@@ -13,27 +12,32 @@ import com.airlinq.paymentservice.enums.BookingOutcome;
 import com.airlinq.paymentservice.enums.OutboxEventType;
 import com.airlinq.paymentservice.enums.OutboxStatus;
 import com.airlinq.paymentservice.enums.PaymentStatus;
-import com.airlinq.paymentservice.exception.DownstreamConflictException;
 import com.airlinq.paymentservice.exception.InvalidSignatureException;
-import com.airlinq.paymentservice.exception.RemoteServiceException;
 import com.airlinq.paymentservice.exception.ResourceNotFoundException;
 import com.airlinq.paymentservice.gateway.FakeGateway;
 import com.airlinq.paymentservice.gateway.HmacSigner;
 import com.airlinq.paymentservice.gateway.PaymentGateway;
+import com.airlinq.paymentservice.messaging.BookingEventListener;
 import com.airlinq.paymentservice.outbox.OutboxRelay;
 import com.airlinq.paymentservice.repository.OutboxEventRepository;
 import com.airlinq.paymentservice.repository.PaymentRepository;
 import com.airlinq.paymentservice.service.PaymentService;
 import com.airlinq.paymentservice.service.WebhookService;
 import com.airlinq.paymentservice.util.CurrentUser;
+import org.apache.kafka.common.KafkaException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -44,6 +48,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -64,19 +69,25 @@ import static org.mockito.Mockito.*;
         "spring.datasource.url=jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/airlinq_payment_test_db?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC",
         "spring.jpa.hibernate.ddl-auto=create-drop",
         "spring.datasource.hikari.maximum-pool-size=30",
+        "spring.kafka.listener.auto-startup=false",
+        "spring.kafka.admin.auto-create=false",
         "logging.level.org.hibernate.SQL=off"
 })
 class PaymentFlowTest {
     private static final long USER = 42L;
     private static final BigDecimal TOTAL = new BigDecimal("9750.00");
     private static final AtomicLong SEQ = new AtomicLong(System.nanoTime() % 100_000);
+    private static final String TOPIC = "payment-events";
+    private static final JsonMapper JSON = JsonMapper.builder().build();
 
     @MockitoBean private BookingClient bookingClient;
     @MockitoBean private CurrentUser currentUser;
+    @MockitoBean private KafkaTemplate<String, String> kafka;
     @MockitoSpyBean private PaymentGateway gateway;
 
     @Autowired private PaymentService paymentService;
     @Autowired private WebhookService webhookService;
+    @Autowired private BookingEventListener listener;
     @Autowired private OutboxRelay relay;
     @Autowired private FakeGateway fakeGateway;
     @Autowired private PaymentRepository payments;
@@ -86,6 +97,7 @@ class PaymentFlowTest {
     @BeforeEach
     void stubs() {
         when(currentUser.requireId()).thenReturn(USER);
+        when(kafka.send(anyString(), anyString(), anyString())).thenReturn(CompletableFuture.completedFuture(null));
         when(bookingClient.getBooking(anyString())).thenAnswer(call -> new BookingView(call.getArgument(0), USER,
                 "PAYMENT_PENDING", TOTAL, "INR", Instant.now().plus(Duration.ofMinutes(10)), null, false));
     }
@@ -121,8 +133,8 @@ class PaymentFlowTest {
         assertThrows(InvalidSignatureException.class, () -> paymentService.verify(forged));
 
         assertEquals(PaymentStatus.CREATED, payment(order).getStatus());
-        assertTrue(outbox.findByPaymentIdAndEventType(payment(order).getId(), OutboxEventType.CONFIRM_BOOKING).isEmpty());
-        verify(bookingClient, never()).confirm(anyString(), any());
+        assertTrue(outbox.findByPaymentIdAndEventType(payment(order).getId(), OutboxEventType.PAYMENT_CAPTURED).isEmpty());
+        verify(kafka, never()).send(anyString(), anyString(), anyString());
     }
 
     @Test
@@ -134,9 +146,34 @@ class PaymentFlowTest {
         var result = paymentService.verify(verifyRequest(checkout));
 
         assertEquals(PaymentStatus.CAPTURED, result.getStatus());
-        assertEquals(BookingOutcome.CONFIRMED, result.getBookingOutcome());
-        verify(bookingClient).confirm(eq(booking), eq(new ConfirmBookingCommand(order.getPaymentRef(), TOTAL)));
-        assertEquals(OutboxStatus.DONE, event(order, OutboxEventType.CONFIRM_BOOKING).getStatus());
+        assertEquals(BookingOutcome.PENDING, result.getBookingOutcome());
+        assertEquals(OutboxStatus.DONE, event(order, OutboxEventType.PAYMENT_CAPTURED).getStatus());
+
+        listener.onBookingEvent(bookingEvent("BOOKING_CONFIRMED", booking, order.getPaymentRef()));
+        listener.onBookingEvent(bookingEvent("BOOKING_CONFIRMED", booking, order.getPaymentRef()));
+
+        assertEquals(BookingOutcome.CONFIRMED, payment(order).getBookingOutcome());
+        assertEquals(PaymentStatus.CAPTURED, payment(order).getStatus());
+    }
+
+    @Test
+    void capturePublishesExactlyOnePaymentCapturedEvent() {
+        String booking = bookingRef();
+        OrderResponse order = paymentService.createOrder(order(booking));
+
+        paymentService.verify(verifyRequest(fakeGateway.simulateCheckout(order.getGatewayOrderId())));
+
+        List<JsonNode> events = published(booking, "PAYMENT_CAPTURED");
+        assertEquals(1, events.size());
+        JsonNode event = events.get(0);
+        assertEquals("PAYMENT_CAPTURED:" + order.getPaymentRef(), event.path("eventId").asString());
+        assertEquals(booking, event.path("bookingRef").asString());
+        assertEquals(order.getPaymentRef(), event.path("paymentRef").asString());
+        assertEquals(USER, event.path("userId").asLong());
+        assertEquals(0, TOTAL.compareTo(event.path("amount").decimalValue()));
+        assertEquals("INR", event.path("currency").asString());
+        assertNotNull(Instant.parse(event.path("occurredAt").asString()));
+        assertFalse(event.has("refundId"));
     }
 
     @Test
@@ -150,7 +187,7 @@ class PaymentFlowTest {
         assertTrue(sendWebhook(capturedEvent(order.getGatewayOrderId(), checkout.getRazorpayPaymentId()), eventId));
         assertFalse(sendWebhook(capturedEvent(order.getGatewayOrderId(), checkout.getRazorpayPaymentId()), eventId), "redelivery is skipped");
 
-        verify(bookingClient, times(1)).confirm(eq(booking), any());
+        assertEquals(1, published(booking, "PAYMENT_CAPTURED").size());
         assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM payment_outbox WHERE payment_id = ?", Integer.class, payment(order).getId()));
     }
 
@@ -162,8 +199,7 @@ class PaymentFlowTest {
         sendWebhook(capturedEvent(order.getGatewayOrderId(), "pay_fake_tabclosed" + SEQ.incrementAndGet()), "evt_" + SEQ.incrementAndGet());
 
         assertEquals(PaymentStatus.CAPTURED, payment(order).getStatus());
-        assertEquals(BookingOutcome.CONFIRMED, payment(order).getBookingOutcome());
-        verify(bookingClient).confirm(eq(booking), any());
+        assertEquals(1, published(booking, "PAYMENT_CAPTURED").size());
     }
 
     @Test
@@ -186,44 +222,48 @@ class PaymentFlowTest {
     }
 
     @Test
-    void bookingServiceDownIsRetriedWithBackoffThenDelivered() {
+    void brokerDownIsRetriedWithBackoffThenPublished() {
         String booking = bookingRef();
-        doThrow(new RemoteServiceException("BOOKING_SERVICE_UNAVAILABLE", "booking-service"))
-                .doNothing()
-                .when(bookingClient).confirm(eq(booking), any());
+        when(kafka.send(eq(TOPIC), eq(booking), anyString()))
+                .thenReturn(CompletableFuture.failedFuture(new KafkaException("broker unavailable")))
+                .thenReturn(CompletableFuture.completedFuture(null));
         OrderResponse order = paymentService.createOrder(order(booking));
 
         var result = paymentService.verify(verifyRequest(fakeGateway.simulateCheckout(order.getGatewayOrderId())));
 
-        assertEquals(PaymentStatus.CAPTURED, result.getStatus(), "money is captured even though booking-service is down");
-        assertEquals(BookingOutcome.PENDING, result.getBookingOutcome());
-        OutboxEvent pending = event(order, OutboxEventType.CONFIRM_BOOKING);
+        assertEquals(PaymentStatus.CAPTURED, result.getStatus(), "money is captured even though Kafka is down");
+        OutboxEvent pending = event(order, OutboxEventType.PAYMENT_CAPTURED);
         assertEquals(OutboxStatus.PENDING, pending.getStatus());
         assertEquals(1, pending.getAttempts());
         assertTrue(pending.getNextAttemptAt().isAfter(Instant.now()), "backoff scheduled");
+        assertTrue(pending.getLastError().startsWith("PAYMENT_EVENT_PUBLISH_FAILED"));
 
         makeDue(pending.getId());
         relay.runOnce();
 
-        assertEquals(OutboxStatus.DONE, event(order, OutboxEventType.CONFIRM_BOOKING).getStatus());
-        assertEquals(BookingOutcome.CONFIRMED, payment(order).getBookingOutcome());
+        assertEquals(OutboxStatus.DONE, event(order, OutboxEventType.PAYMENT_CAPTURED).getStatus());
+        verify(kafka, times(2)).send(eq(TOPIC), eq(booking), anyString());
     }
 
     @Test
     void bookingRejectsThePaymentSoItIsRefundedExactlyOnce() {
         String booking = bookingRef();
-        doThrow(new DownstreamConflictException("SEATS_LOST_AFTER_PAYMENT", Map.of("refundRequired", "true")))
-                .when(bookingClient).confirm(eq(booking), any());
         OrderResponse order = paymentService.createOrder(order(booking));
         FakeGateway.CheckoutResult checkout = fakeGateway.simulateCheckout(order.getGatewayOrderId());
-
         paymentService.verify(verifyRequest(checkout));
+
+        listener.onBookingEvent(bookingEvent("PAYMENT_REJECTED", booking, order.getPaymentRef()));
 
         Payment refunded = payment(order);
         assertEquals(PaymentStatus.REFUNDED, refunded.getStatus());
         assertEquals(BookingOutcome.REJECTED, refunded.getBookingOutcome());
         assertNotNull(refunded.getRefundId());
         verify(gateway, times(1)).refund(checkout.getRazorpayPaymentId(), 975000L, order.getPaymentRef());
+        List<JsonNode> events = published(booking, "PAYMENT_REFUNDED");
+        assertEquals(1, events.size());
+        assertEquals("PAYMENT_REFUNDED:" + order.getPaymentRef(), events.get(0).path("eventId").asString());
+        assertEquals(refunded.getRefundId(), events.get(0).path("refundId").asString());
+        assertEquals(OutboxStatus.DONE, event(order, OutboxEventType.PAYMENT_REFUNDED).getStatus());
 
         RefundRequest again = new RefundRequest();
         again.setBookingRef(booking);
@@ -233,22 +273,78 @@ class PaymentFlowTest {
     }
 
     @Test
+    void redeliveredPaymentRejectedRefundsOnlyOnce() {
+        String booking = bookingRef();
+        OrderResponse order = paymentService.createOrder(order(booking));
+        paymentService.verify(verifyRequest(fakeGateway.simulateCheckout(order.getGatewayOrderId())));
+        String rejected = bookingEvent("PAYMENT_REJECTED", booking, order.getPaymentRef());
+
+        listener.onBookingEvent(rejected);
+        listener.onBookingEvent(rejected);
+
+        assertEquals(PaymentStatus.REFUNDED, payment(order).getStatus());
+        verify(gateway, times(1)).refund(anyString(), anyLong(), anyString());
+        assertEquals(1, published(booking, "PAYMENT_REFUNDED").size());
+        assertEquals(3, jdbc.queryForObject("SELECT COUNT(*) FROM payment_outbox WHERE payment_id = ?", Integer.class, payment(order).getId()));
+    }
+
+    @Test
+    void refundCompletedLaterByWebhookPublishesPaymentRefundedOnce() {
+        String booking = bookingRef();
+        String refundId = "rfnd_pending_" + SEQ.incrementAndGet();
+        doReturn(new PaymentGateway.GatewayRefund(refundId, false)).when(gateway).refund(anyString(), anyLong(), anyString());
+        OrderResponse order = paymentService.createOrder(order(booking));
+        FakeGateway.CheckoutResult checkout = fakeGateway.simulateCheckout(order.getGatewayOrderId());
+        paymentService.verify(verifyRequest(checkout));
+        listener.onBookingEvent(bookingEvent("PAYMENT_REJECTED", booking, order.getPaymentRef()));
+        assertEquals(PaymentStatus.REFUND_PENDING, payment(order).getStatus());
+        assertTrue(published(booking, "PAYMENT_REFUNDED").isEmpty());
+
+        String processed = """
+                {"event":"refund.processed","payload":{"refund":{"entity":{"id":"%s","payment_id":"%s"}}}}
+                """.formatted(refundId, checkout.getRazorpayPaymentId());
+        sendWebhook(processed, "evt_" + SEQ.incrementAndGet());
+        sendWebhook(processed, "evt_" + SEQ.incrementAndGet());
+
+        assertEquals(PaymentStatus.REFUNDED, payment(order).getStatus());
+        List<JsonNode> events = published(booking, "PAYMENT_REFUNDED");
+        assertEquals(1, events.size());
+        assertEquals(refundId, events.get(0).path("refundId").asString());
+    }
+
+    @Test
+    void unrelatedOrMismatchedBookingEventsAreIgnored() {
+        String booking = bookingRef();
+        OrderResponse order = paymentService.createOrder(order(booking));
+        paymentService.verify(verifyRequest(fakeGateway.simulateCheckout(order.getGatewayOrderId())));
+
+        listener.onBookingEvent(bookingEvent("BOOKING_CANCELLED", booking, order.getPaymentRef()));
+        listener.onBookingEvent(bookingEvent("PAYMENT_REJECTED", "AQWRONG1", order.getPaymentRef()));
+        listener.onBookingEvent(bookingEvent("BOOKING_CONFIRMED", booking, "PAYNOSUCHPAYMNT"));
+
+        assertEquals(PaymentStatus.CAPTURED, payment(order).getStatus());
+        assertEquals(BookingOutcome.PENDING, payment(order).getBookingOutcome());
+        verify(gateway, never()).refund(anyString(), anyLong(), anyString());
+        assertThrows(JacksonException.class, () -> listener.onBookingEvent("{not json"));
+    }
+
+    @Test
     void manyRelayInstancesDeliverEachEventExactlyOnce() throws Exception {
         List<OrderResponse> orders = new ArrayList<>();
         for (int i = 0; i < 6; i++) {
             String booking = bookingRef();
-            doThrow(new RemoteServiceException("DOWN", "booking-service")).when(bookingClient).confirm(eq(booking), any());
+            when(kafka.send(eq(TOPIC), eq(booking), anyString())).thenReturn(CompletableFuture.failedFuture(new KafkaException("DOWN")));
             OrderResponse order = paymentService.createOrder(order(booking));
             paymentService.verify(verifyRequest(fakeGateway.simulateCheckout(order.getGatewayOrderId())));
-            makeDue(event(order, OutboxEventType.CONFIRM_BOOKING).getId());
+            makeDue(event(order, OutboxEventType.PAYMENT_CAPTURED).getId());
             orders.add(order);
         }
         Map<String, AtomicInteger> deliveries = new ConcurrentHashMap<>();
         doAnswer(call -> {
-            deliveries.computeIfAbsent(call.getArgument(0), ref -> new AtomicInteger()).incrementAndGet();
+            deliveries.computeIfAbsent(call.getArgument(1), ref -> new AtomicInteger()).incrementAndGet();
             Thread.sleep(50);
-            return null;
-        }).when(bookingClient).confirm(anyString(), any());
+            return CompletableFuture.completedFuture(null);
+        }).when(kafka).send(anyString(), anyString(), anyString());
 
         List<Throwable> errors = Collections.synchronizedList(new ArrayList<>());
         race(8, () -> {
@@ -262,7 +358,7 @@ class PaymentFlowTest {
         assertTrue(errors.isEmpty(), "unexpected: " + errors);
         for (OrderResponse order : orders) {
             assertEquals(1, deliveries.get(order.getBookingRef()).get(), "event for " + order.getBookingRef() + " delivered once");
-            assertEquals(OutboxStatus.DONE, event(order, OutboxEventType.CONFIRM_BOOKING).getStatus());
+            assertEquals(OutboxStatus.DONE, event(order, OutboxEventType.PAYMENT_CAPTURED).getStatus());
         }
     }
 
@@ -292,6 +388,20 @@ class PaymentFlowTest {
         return """
                 {"event":"payment.captured","payload":{"payment":{"entity":{"id":"%s","order_id":"%s","status":"captured"}}}}
                 """.formatted(paymentId, orderId);
+    }
+
+    private static String bookingEvent(String type, String bookingRef, String paymentRef) {
+        return """
+                {"eventId":"%s:%s","eventType":"%s","occurredAt":"2026-12-13T14:58:08Z","bookingRef":"%s","paymentRef":"%s",
+                 "refundRequired":true,"passengerCount":2,"futureField":{"nested":1}}
+                """.formatted(type, paymentRef, type, bookingRef, paymentRef);
+    }
+
+    private List<JsonNode> published(String bookingRef, String eventType) {
+        ArgumentCaptor<String> values = ArgumentCaptor.forClass(String.class);
+        verify(kafka, atLeast(0)).send(eq(TOPIC), eq(bookingRef), values.capture());
+        return values.getAllValues().stream().map(JSON::readTree)
+                .filter(event -> eventType.equals(event.path("eventType").asString())).toList();
     }
 
     private boolean sendWebhook(String json, String eventId) {

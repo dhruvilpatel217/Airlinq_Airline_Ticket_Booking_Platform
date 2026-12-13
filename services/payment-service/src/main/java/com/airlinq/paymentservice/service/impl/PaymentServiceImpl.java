@@ -112,13 +112,13 @@ public class PaymentServiceImpl implements PaymentService {
     }
 
     public void capture(Payment payment, String gatewayPaymentId) {
-        if (stateStore.captureAndEnqueueConfirm(payment.getId(), gatewayPaymentId)) {
-            relay.deliverNow(payment.getId(), OutboxEventType.CONFIRM_BOOKING);
+        if (stateStore.captureAndEnqueueEvent(payment.getId(), gatewayPaymentId)) {
+            relay.deliverNow(payment.getId(), OutboxEventType.PAYMENT_CAPTURED);
             return;
         }
         Payment current = reload(payment.getId());
         if (gatewayPaymentId.equals(current.getGatewayPaymentId())) {
-            relay.deliverNow(payment.getId(), OutboxEventType.CONFIRM_BOOKING);
+            relay.deliverNow(payment.getId(), OutboxEventType.PAYMENT_CAPTURED);
             return;
         }
         log.error("Order {} already captured by {}, ignoring second capture {}", current.getGatewayOrderId(),

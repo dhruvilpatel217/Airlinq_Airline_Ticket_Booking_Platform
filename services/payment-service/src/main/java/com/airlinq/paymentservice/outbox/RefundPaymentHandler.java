@@ -6,16 +6,19 @@ import com.airlinq.paymentservice.enums.PaymentStatus;
 import com.airlinq.paymentservice.gateway.PaymentGateway;
 import com.airlinq.paymentservice.gateway.PaymentGatewayException;
 import com.airlinq.paymentservice.service.PaymentStateStore;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Component;
 
 @Component
 public class RefundPaymentHandler implements OutboxHandler {
     private final PaymentGateway gateway;
     private final PaymentStateStore stateStore;
+    private final OutboxRelay relay;
 
-    public RefundPaymentHandler(PaymentGateway gateway, PaymentStateStore stateStore) {
+    public RefundPaymentHandler(PaymentGateway gateway, PaymentStateStore stateStore, @Lazy OutboxRelay relay) {
         this.gateway = gateway;
         this.stateStore = stateStore;
+        this.relay = relay;
     }
 
     @Override
@@ -29,8 +32,11 @@ public class RefundPaymentHandler implements OutboxHandler {
         if (payment.getStatus() != PaymentStatus.CAPTURED) throw new PermanentFailure("NOT_REFUNDABLE_" + payment.getStatus());
         try {
             PaymentGateway.GatewayRefund refund = gateway.refund(payment.getGatewayPaymentId(), payment.getAmountMinor(), payment.getPaymentRef());
-            if (refund.isProcessed()) stateStore.markRefunded(payment.getId(), refund.getRefundId());
-            else stateStore.markRefundPending(payment.getId(), refund.getRefundId());
+            if (!refund.isProcessed()) {
+                stateStore.markRefundPending(payment.getId(), refund.getRefundId());
+            } else if (stateStore.markRefunded(payment.getId(), refund.getRefundId())) {
+                relay.deliverNow(payment.getId(), OutboxEventType.PAYMENT_REFUNDED);
+            }
         } catch (PaymentGatewayException failure) {
             if (!failure.isRetryable()) throw new PermanentFailure(failure.getMessage());
             throw failure;

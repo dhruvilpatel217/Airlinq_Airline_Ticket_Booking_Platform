@@ -1,6 +1,7 @@
 package com.airlinq.paymentservice.enums;
 
 public enum OutboxEventType {
-    CONFIRM_BOOKING,
-    REFUND_PAYMENT
+    PAYMENT_CAPTURED,
+    REFUND_PAYMENT,
+    PAYMENT_REFUNDED
 }

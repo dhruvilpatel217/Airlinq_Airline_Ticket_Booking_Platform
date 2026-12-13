@@ -1,10 +1,10 @@
 # AirLinq: Airline Ticket Booking Platform
 
-A backend for booking airline tickets, built as Java/Spring Boot microservices. Airlines publish flights, fares and seat maps. Customers search, hold seats, pay through Razorpay, and get refunded when they cancel.
+A backend for booking airline tickets, built as Java/Spring Boot microservices. Airlines publish flights, fares and seat maps. Customers search, hold seats, pay through Razorpay, get notified, and get refunded when they cancel.
 
 The focus is on **correctness under concurrency and partial failure**. Two customers can never book the same seat. A double-clicked "Pay" never charges twice. A crash between "payment captured" and "booking confirmed" never loses a booking.
 
-**Stack:** Java 21 · Spring Boot 4 · Spring Cloud (Gateway, Eureka, OpenFeign) · MySQL 8 · Hibernate · JWT · Razorpay · Docker Compose
+**Stack:** Java 21 · Spring Boot 4 · Spring Cloud (Gateway, Eureka, OpenFeign) · Apache Kafka · MySQL 8 · Hibernate · JWT · Razorpay · Docker Compose
 
 ---
 
@@ -29,9 +29,15 @@ flowchart LR
         seat[seat-service :5007<br/>seat maps, seat holds]
         bkg[booking-service :5003<br/>booking saga]
         pay[payment-service :5010<br/>payments, refunds, outbox]
+        ntf[notification-service :5011<br/>customer notifications]
     end
 
-    gw --> user & loc & air & flt & prc & seat & bkg & pay
+    subgraph kafka [Apache Kafka]
+        pe[[payment-events]]
+        be[[booking-events]]
+    end
+
+    gw --> user & loc & air & flt & prc & seat & bkg & pay & ntf
 
     air --> user
     flt --> air & loc
@@ -40,17 +46,22 @@ flowchart LR
     bkg --> flt & prc
     bkg ==>|/internal hold, confirm, release| seat
     bkg ==>|/internal refunds| pay
-    pay ==>|/internal confirm| bkg
     pay -.-> rzp
+
+    pay -->|outbox| pe
+    bkg -->|outbox| be
+    pe --> bkg & ntf
+    be --> pay & ntf
 
     services -. register / discover .-> eureka
     gw -. discover .-> eureka
 ```
 
-- **One database per service** (`airlinq_user_db`, `airlinq_booking_db`, …). No service reads another's tables; all cross-service data goes over HTTP.
+- **One database per service** (`airlinq_user_db`, `airlinq_booking_db`, …). No service reads another's tables; cross-service data goes over HTTP or Kafka events.
 - **The gateway is the only public entry point.** It validates the JWT once and forwards `X-User-Id`, `X-User-Email` and `X-User-Role` downstream. Each service enforces its own role rules.
 - **`/internal/**` APIs** (thick arrows above) are never routed by the gateway. Only other services can reach them, inside the private network.
 - **Service discovery** through Eureka. Services call each other by name (`lb://seat-service`) with OpenFeign and client-side load balancing.
+- **Synchronous where the caller needs an answer, asynchronous where it doesn't.** Seat holds, quote checks and ownership checks are HTTP calls inside the request. Payment confirmation, rejection-driven refunds and notifications flow through Kafka (`payment-events`, `booking-events`), so payment-service doesn't depend on booking-service being up, and new consumers (notifications) are added without touching the producers.
 
 ### Roles
 
@@ -74,6 +85,8 @@ sequenceDiagram
     participant S as seat-service
     participant Pay as payment-service
     participant R as Razorpay
+    participant K as Kafka
+    participant N as notification-service
 
     C->>G: POST /api/pricing/quotes
     G->>P: quote for flight + cabin + passengers
@@ -91,13 +104,17 @@ sequenceDiagram
     Pay->>R: create Razorpay order
     C->>R: checkout
     R-->>Pay: webhook / client verify (HMAC checked)
-    Note over Pay: CAPTURED + outbox event,<br/>same DB transaction
-    Pay->>B: /internal confirm (outbox relay, retried)
+    Note over Pay: CAPTURED + outbox row,<br/>same DB transaction
+    Pay-)K: PAYMENT_CAPTURED (key = bookingRef)
+    K-)B: consume (group booking-service)
     B->>S: /internal confirm seats
-    B-->>C: CONFIRMED
+    Note over B: CONFIRMED + outbox row,<br/>same DB transaction
+    B-)K: BOOKING_CONFIRMED
+    K-)Pay: bookingOutcome = CONFIRMED
+    K-)N: send confirmation to the customer
 ```
 
-If anything fails partway through, the saga compensates. A failed hold releases any seats it already grabbed. An unpaid booking expires and its seats are freed. A payment captured for a booking that can no longer be confirmed is refunded automatically.
+If anything fails partway through, the saga compensates. A failed hold releases any seats it already grabbed. An unpaid booking expires and its seats are freed. A payment captured for a booking that can no longer be confirmed (seats lost, cancelled meanwhile, paid twice) makes booking-service publish `PAYMENT_REJECTED`; payment-service refunds it and publishes `PAYMENT_REFUNDED`.
 
 ### State machines
 
@@ -123,7 +140,8 @@ Every transition is a conditional `UPDATE … WHERE status IN (allowed sources)`
 |---|---|
 | Seat instance | `AVAILABLE → HELD → BOOKED`, plus `BLOCKED` |
 | Payment | `CREATED → CAPTURED → REFUND_PENDING → REFUNDED`, or `FAILED` |
-| Outbox event | `PENDING → DONE`, or `DEAD` after max retries (dead letter) |
+| Outbox row (payment, booking) | `PENDING → DONE/SENT`, or `DEAD` after max retries |
+| Notification | `PENDING → SENT` |
 
 ---
 
@@ -138,8 +156,15 @@ Every transition is a conditional `UPDATE … WHERE status IN (allowed sources)`
 ### Idempotency and distributed consistency
 - **Idempotent booking creation.** An `Idempotency-Key` header plus a SHA-256 fingerprint of the request means a replay returns the original booking. The same key with a different body is rejected. 20 concurrent duplicate submissions produce exactly one booking.
 - **Orchestrated saga** in booking-service, with explicit compensation. It treats "definitely no" (release and fail) differently from "unknown outcome", such as a timeout (retry, never assume).
-- **Transactional outbox** in payment-service. The payment status change and the "confirm booking" event are written in one transaction, then a relay delivers the event with lease-based claiming, exponential backoff and a dead-letter state. A test runs 8 concurrent relays and asserts each event is delivered exactly once.
+- **Transactional outbox** in payment-service and booking-service. A state change and its event row are written in one DB transaction, then a relay publishes the event to Kafka with lease-based claiming (several instances never send the same row at once), exponential backoff and a dead-letter state. This removes the dual-write problem: there is no window where the DB changed but the event was lost. A test runs 8 concurrent relays and asserts each event is published exactly once.
 - **Idempotent webhook consumer.** Razorpay webhooks are de-duplicated by event id, and signatures are checked with HMAC-SHA256 using a constant-time comparison.
+
+### Event-driven integration (Kafka)
+- Two topics, both keyed by `bookingRef`, so all events of one booking land on the same partition and are consumed in order: `payment-events` (`PAYMENT_CAPTURED`, `PAYMENT_REFUNDED`) and `booking-events` (`BOOKING_CONFIRMED`, `BOOKING_CANCELLED`, `BOOKING_EXPIRED`, `BOOKING_FAILED`, `PAYMENT_REJECTED`).
+- Payload is plain JSON with no Java type headers; consumers ignore unknown fields and event types, so producers can evolve the schema independently. Contract: [docs/kafka-events.md](docs/kafka-events.md).
+- **At-least-once delivery, idempotent consumers.** booking-service's confirm is idempotent per payment; payment-service derives idempotency from state (same outcome twice changes nothing, one refund row per payment); notification-service dedupes on a unique `eventId`.
+- **Failure handling per consumer group:** transient errors are retried in place with exponential backoff; poison messages and exhausted retries go to a per-consumer dead-letter topic (`<topic>.<group>.DLT`) so one bad record never blocks a partition.
+- **notification-service** keeps a local read model of booking contacts built from `booking-events` (event-carried state transfer), so it can address a `PAYMENT_REFUNDED` notification without calling booking-service.
 
 ### Pricing
 - **Strategy pattern** pricing engine with pluggable rules: advance purchase, load factor, GST and convenience fee. The combined multiplier is clamped to 0.8–2.0×.
@@ -157,8 +182,8 @@ Each service has its own design doc covering its data model, APIs, concurrency d
 
 | Service | Design doc |
 |---|---|
-| Gateway | [GATEWAY-SERVICE-INTERVIEW-NOTES.md](services/gateway/GATEWAY-SERVICE-INTERVIEW-NOTES.md) |
-| Eureka | [EUREKA-SERVER-INTERVIEW-NOTES.md](services/eureka-server/EUREKA-SERVER-INTERVIEW-NOTES.md) |
+| Gateway | [GATEWAY-README.md](services/gateway/GATEWAY-README.md) |
+| Eureka | [EUREKA-SERVER-README.md](services/eureka-server/EUREKA-SERVER-README.md) |
 | Location | [LOCATION-SERVICE-README.md](services/location-service/LOCATION-SERVICE-README.md) |
 | Airline | [AIRLINE-SERVICE-README.md](services/airline-service/AIRLINE-SERVICE-README.md) |
 | Flight ops | [FLIGHT-OPS-SERVICE-README.md](services/flight-service/FLIGHT-OPS-SERVICE-README.md) |
@@ -166,6 +191,8 @@ Each service has its own design doc covering its data model, APIs, concurrency d
 | Seat | [SEAT-SERVICE-README.md](services/seat-service/SEAT-SERVICE-README.md) |
 | Booking | [BOOKING-SERVICE-README.md](services/booking-service/BOOKING-SERVICE-README.md) |
 | Payment | [PAYMENT-SERVICE-README.md](services/payment-service/PAYMENT-SERVICE-README.md) |
+| Notification | [NOTIFICATION-SERVICE-README.md](services/notification-service/NOTIFICATION-SERVICE-README.md) |
+| Kafka event contracts | [docs/kafka-events.md](docs/kafka-events.md) |
 
 ---
 
@@ -173,12 +200,12 @@ Each service has its own design doc covering its data model, APIs, concurrency d
 
 ### With Docker Compose (recommended)
 
-Requires Docker Desktop with about 4 GB of memory available.
+Requires Docker Desktop with about 4 GB of memory available (13 containers: MySQL, Kafka, Eureka, gateway and 9 services; Kafka runs in KRaft mode without ZooKeeper).
 
 ```bash
 cp .env.example .env        # then fill in DB_PASSWORD, JWT_SECRET_KEY (32+ chars), ADMIN_BOOTSTRAP_PASSWORD
 docker compose up --build -d
-docker compose ps           # wait until all 11 containers show (healthy)
+docker compose ps           # wait until all 13 containers show (healthy)
 ```
 
 | What | Where |
@@ -186,6 +213,7 @@ docker compose ps           # wait until all 11 containers show (healthy)
 | API gateway | http://localhost:8080 |
 | Eureka dashboard | http://localhost:8761 |
 | MySQL | `localhost:3307` (3307 avoids clashing with a local MySQL) |
+| Kafka | `localhost:29092` (inside the network: `kafka:9092`) |
 
 Payments use a built-in **fake gateway** by default, so no Razorpay account is needed. To use Razorpay test mode, set `PAYMENT_GATEWAY=razorpay` and the `RAZORPAY_*` keys in `.env`.
 
@@ -193,7 +221,7 @@ Stop the stack with `docker compose down`. Add `-v` to also delete the database 
 
 ### End-to-end test
 
-A 21-step script drives the whole platform through the gateway the way a real client would. It covers admin setup, airline approval, aircraft, flights, schedules, seat maps, fares, search, quote, booking, an idempotent replay, a rival customer blocked from the same seats, payment, confirmation, cancellation with refund, and security edge cases (forged webhook, internal APIs not exposed).
+A 22-step script drives the whole platform through the gateway the way a real client would. It covers admin setup, airline approval, aircraft, flights, schedules, seat maps, fares, search, quote, booking, an idempotent replay, a rival customer blocked from the same seats, payment, confirmation through Kafka, cancellation with refund, the customer's notifications (exactly one per event), and security edge cases (forged webhook, internal APIs not exposed).
 
 ```bash
 GATEWAY_URL=http://localhost:8080 \
@@ -219,11 +247,13 @@ The integration tests (concurrency races, saga, outbox) run against a real local
 airlinq/
 ├── pom.xml                  # Maven multi-module root
 ├── Dockerfile               # one multi-stage image build for every service
-├── docker-compose.yml       # MySQL + Eureka + gateway + 8 services, with health checks
+├── docker-compose.yml       # MySQL + Kafka + Eureka + gateway + 9 services, with health checks
+├── docs/kafka-events.md     # Kafka topics and event contracts
 ├── scripts/e2e/             # end-to-end booking flow test
 ├── postman/                 # Postman collections
 └── services/
     ├── eureka-server/  gateway/
     ├── user-service/  location-service/  airline-service/  flight-service/
-    └── pricing-service/  seat-service/  booking-service/  payment-service/
+    ├── pricing-service/  seat-service/  booking-service/  payment-service/
+    └── notification-service/
 ```

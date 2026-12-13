@@ -15,10 +15,14 @@ import com.airlinq.bookingservice.enums.BookingStatus;
 import com.airlinq.bookingservice.enums.Gender;
 import com.airlinq.bookingservice.enums.PassengerType;
 import com.airlinq.bookingservice.enums.SeatSyncAction;
+import com.airlinq.bookingservice.event.BookingEvent;
+import com.airlinq.bookingservice.event.PaymentEventListener;
 import com.airlinq.bookingservice.exception.DownstreamConflictException;
 import com.airlinq.bookingservice.exception.IdempotencyKeyMismatchException;
 import com.airlinq.bookingservice.exception.RefundRequiredException;
 import com.airlinq.bookingservice.exception.RemoteServiceException;
+import com.airlinq.bookingservice.exception.ResourceNotFoundException;
+import com.airlinq.bookingservice.outbox.OutboxRelay;
 import com.airlinq.bookingservice.repository.BookingRepository;
 import com.airlinq.bookingservice.scheduler.BookingMaintenanceJobs;
 import com.airlinq.bookingservice.service.BookingConfirmationService;
@@ -30,7 +34,10 @@ import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
 import java.sql.Timestamp;
@@ -43,6 +50,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -58,6 +66,10 @@ import static org.mockito.Mockito.*;
 @SpringBootTest(properties = {
         "eureka.client.enabled=false",
         "booking.jobs.interval=1h",
+        "booking.outbox.enabled=false",
+        "spring.kafka.listener.auto-startup=false",
+        "spring.kafka.admin.auto-create=false",
+        "booking.outbox.batch-size=1000",
         "spring.datasource.url=jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/airlinq_booking_test_db?createDatabaseIfNotExist=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC",
         "spring.jpa.hibernate.ddl-auto=create-drop",
         "spring.datasource.hikari.maximum-pool-size=30",
@@ -73,12 +85,16 @@ class BookingSagaTest {
     @MockitoBean private SeatClient seatClient;
     @MockitoBean private PaymentClient paymentClient;
     @MockitoBean private CurrentUser currentUser;
+    @MockitoBean private KafkaTemplate<String, String> kafkaTemplate;
 
     @Autowired private BookingService bookingService;
     @Autowired private BookingConfirmationService confirmationService;
     @Autowired private BookingMaintenanceJobs jobs;
     @Autowired private BookingRepository repository;
     @Autowired private JdbcTemplate jdbc;
+    @Autowired private PaymentEventListener paymentListener;
+    @Autowired private OutboxRelay outboxRelay;
+    @Autowired private JsonMapper jsonMapper;
 
     private String quoteId;
 
@@ -120,6 +136,7 @@ class BookingSagaTest {
                 call.<SeatCommands.Confirm>getArgument(0).getHoldRef(), "CONFIRM", 2));
         when(seatClient.release(any())).thenReturn(new SeatCommands.OperationResult("x", "RELEASE", 2));
         when(seatClient.cancel(any())).thenReturn(new SeatCommands.OperationResult("x", "CANCEL", 2));
+        when(kafkaTemplate.send(anyString(), anyString(), anyString())).thenReturn(CompletableFuture.completedFuture(null));
     }
 
     @Test
@@ -342,6 +359,105 @@ class BookingSagaTest {
         verify(seatClient).release(argThat(release -> release.getHoldRef().equals(ref)));
     }
 
+    @Test
+    void everyTransitionWritesExactlyOneMatchingOutboxEvent() {
+        String confirmed = bookingService.create(key(), request()).getBooking().getBookingRef();
+        confirmationService.confirm(confirmed, payment("pay_1", TOTAL));
+        String cancelled = bookingService.create(key(), request()).getBooking().getBookingRef();
+        bookingService.cancel(cancelled);
+        String expired = bookingService.create(key(), request()).getBooking().getBookingRef();
+        expireNow(expired);
+        jobs.expireOverdue();
+        doThrow(new DownstreamConflictException("SEATS_UNAVAILABLE", Map.of())).when(seatClient).hold(any());
+        String failedKey = key();
+        assertThrows(DownstreamConflictException.class, () -> bookingService.create(failedKey, request()));
+        String failed = byKey(failedKey).getBookingRef();
+
+        assertEquals(List.of("BOOKING_CONFIRMED"), types(confirmed));
+        assertEquals(List.of("BOOKING_CANCELLED"), types(cancelled));
+        assertEquals(List.of("BOOKING_EXPIRED"), types(expired));
+        assertEquals(List.of("BOOKING_FAILED"), types(failed));
+        assertEquals("SEATS_UNAVAILABLE", events(failed).get(0).getReason());
+        BookingEvent event = events(confirmed).get(0);
+        assertEquals("pay_1", event.getPaymentRef());
+        assertEquals(Long.valueOf(USER), event.getUserId());
+        assertEquals(TOTAL, event.getTotalAmount());
+        assertEquals("asha@example.com", event.getContactEmail());
+        assertEquals(Integer.valueOf(2), event.getPassengerCount());
+        assertFalse(event.getRefundRequired());
+        assertNotNull(UUID.fromString(event.getEventId()));
+        assertTrue(payloads(confirmed).get(0).contains("\"occurredAt\":\"20"));
+    }
+
+    @Test
+    void paymentCapturedEventConfirmsBookingOnceEvenWhenDeliveredTwice() {
+        String ref = bookingService.create(key(), request()).getBooking().getBookingRef();
+
+        paymentListener.onPaymentEvent(captured(ref, "pay_1", TOTAL));
+        paymentListener.onPaymentEvent(captured(ref, "pay_1", TOTAL));
+
+        assertEquals(BookingStatus.CONFIRMED, repository.findWithPassengersByBookingRef(ref).orElseThrow().getStatus());
+        assertEquals(List.of("BOOKING_CONFIRMED"), types(ref));
+        assertEquals("pay_1", events(ref).get(0).getPaymentRef());
+    }
+
+    @Test
+    void capturedPaymentForCancelledBookingIsRejectedOnceEvenWhenDeliveredTwice() {
+        String ref = bookingService.create(key(), request()).getBooking().getBookingRef();
+        bookingService.cancel(ref);
+
+        paymentListener.onPaymentEvent(captured(ref, "pay_1", TOTAL));
+        paymentListener.onPaymentEvent(captured(ref, "pay_1", TOTAL));
+
+        assertEquals(List.of("BOOKING_CANCELLED", "PAYMENT_REJECTED"), types(ref));
+        BookingEvent rejection = events(ref).get(1);
+        assertEquals("PAYMENT_REJECTED:pay_1", rejection.getEventId());
+        assertEquals("pay_1", rejection.getPaymentRef());
+        assertEquals("BOOKING_NOT_CONFIRMABLE_CANCELLED", rejection.getReason());
+        assertTrue(rejection.getRefundRequired());
+        assertEquals(Long.valueOf(USER), rejection.getUserId());
+    }
+
+    @Test
+    void otherPaymentEventsAreIgnoredAndUnknownBookingsAreNotRetried() {
+        paymentListener.onPaymentEvent("{\"eventType\":\"PAYMENT_REFUNDED\",\"bookingRef\":\"AQNOPE00\",\"paymentRef\":\"pay_1\",\"newField\":1}");
+
+        assertThrows(ResourceNotFoundException.class, () -> paymentListener.onPaymentEvent(captured("AQNOPE00", "pay_1", TOTAL)));
+        assertThrows(JacksonException.class, () -> paymentListener.onPaymentEvent("not json"));
+        verify(seatClient, never()).confirm(any());
+    }
+
+    @Test
+    void relayPublishesPendingEventsKeyedByBookingRefAndMarksThemSent() {
+        String ref = bookingService.create(key(), request()).getBooking().getBookingRef();
+        bookingService.cancel(ref);
+
+        outboxRelay.runOnce();
+
+        verify(kafkaTemplate).send(eq("booking-events"), eq(ref), argThat(payload -> payload.contains("BOOKING_CANCELLED")));
+        Map<String, Object> row = outboxRow(ref);
+        assertEquals("SENT", row.get("status"));
+        assertEquals(1, ((Number) row.get("attempts")).intValue());
+    }
+
+    @Test
+    void brokerFailureReschedulesEventInsteadOfMarkingItSent() {
+        String ref = bookingService.create(key(), request()).getBooking().getBookingRef();
+        bookingService.cancel(ref);
+        when(kafkaTemplate.send(anyString(), anyString(), anyString()))
+                .thenReturn(CompletableFuture.failedFuture(new IllegalStateException("broker down")));
+
+        outboxRelay.runOnce();
+
+        verify(kafkaTemplate).send(eq("booking-events"), eq(ref), anyString());
+        Map<String, Object> row = outboxRow(ref);
+        assertEquals("PENDING", row.get("status"));
+        assertEquals(1, ((Number) row.get("attempts")).intValue());
+        assertTrue(((String) row.get("last_error")).contains("broker down"));
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM booking_outbox WHERE booking_ref=? AND next_attempt_at > created_at",
+                Integer.class, ref));
+    }
+
     private CreateBookingRequest request() {
         CreateBookingRequest request = new CreateBookingRequest();
         request.setQuoteId(quoteId);
@@ -368,6 +484,27 @@ class BookingSagaTest {
         request.setPaymentId(paymentId);
         request.setAmount(amount);
         return request;
+    }
+
+    private static String captured(String ref, String paymentRef, BigDecimal amount) {
+        return "{\"eventId\":\"PAYMENT_CAPTURED:" + paymentRef + "\",\"eventType\":\"PAYMENT_CAPTURED\",\"occurredAt\":\"2026-12-13T14:58:07Z\","
+                + "\"bookingRef\":\"" + ref + "\",\"paymentRef\":\"" + paymentRef + "\",\"userId\":42,\"amount\":" + amount + ",\"currency\":\"INR\"}";
+    }
+
+    private List<String> types(String ref) {
+        return jdbc.queryForList("SELECT event_type FROM booking_outbox WHERE booking_ref=? ORDER BY id", String.class, ref);
+    }
+
+    private List<String> payloads(String ref) {
+        return jdbc.queryForList("SELECT payload FROM booking_outbox WHERE booking_ref=? ORDER BY id", String.class, ref);
+    }
+
+    private List<BookingEvent> events(String ref) {
+        return payloads(ref).stream().map(payload -> jsonMapper.readValue(payload, BookingEvent.class)).toList();
+    }
+
+    private Map<String, Object> outboxRow(String ref) {
+        return jdbc.queryForMap("SELECT * FROM booking_outbox WHERE booking_ref=?", ref);
     }
 
     private static String key() {
