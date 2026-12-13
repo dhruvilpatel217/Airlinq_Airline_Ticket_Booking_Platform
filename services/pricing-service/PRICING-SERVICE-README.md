@@ -122,7 +122,7 @@ total = sum of rounded lines
 | `AdvancePurchaseRule` (days to departure) | 60+ -> 0.90 · 30–59 -> none · 14–29 -> 1.10 · 7–13 -> 1.25 · under 7 -> 1.50 |
 | `LoadFactorRule` (sold / cabin seats) | under 50% -> none · 50–74% -> 1.10 · 75–89% -> 1.25 · 90%+ -> 1.50 |
 
-The load factor comes from the `LoadFactorProvider` interface. The registered implementation, `NoOpLoadFactorProvider`, returns empty, so `LoadFactorRule` is currently neutral; the engine does not depend on where the value comes from.
+The load factor comes from the `LoadFactorProvider` interface. The rule applies only when the provider returns a value (the default `NoOpLoadFactorProvider` returns none); the engine does not depend on where the value comes from.
 
 **Charge rules:** `GstTaxRule` adds 5% of the adjusted fare for `ECONOMY` and 12% for `PREMIUM_ECONOMY` / `BUSINESS` / `FIRST`; `ConvenienceFeeRule` adds a flat ₹150 per passenger (omitted if configured as 0).
 

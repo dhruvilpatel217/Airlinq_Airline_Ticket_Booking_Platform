@@ -393,7 +393,7 @@ Because the call runs on a different thread (see 9.4), `UserLookupService` captu
 | 500, 502, 503, 504 | `IllegalStateException("USER_SERVICE_UNAVAILABLE")` |
 | other | `IllegalStateException("REMOTE_ERROR")` |
 
-`AirlineServiceImpl.assertAirlineOwner` treats any failure of the lookup other than a failed role check as `RemoteServiceException("USER_SERVICE_UNAVAILABLE")`, returned as `503`. A `503` tells the client the request was valid and a dependency is down, which is different from a `500` bug.
+`AirlineServiceImpl.assertAirlineOwner` treats any failure of the lookup other than a failed role check as `RemoteServiceException("USER_SERVICE_UNAVAILABLE")`, returned as `503`. A `503` tells the client the request was valid and a dependency is down.
 
 ### 9.4 Circuit breaker and timeouts
 
@@ -551,7 +551,6 @@ All errors handled by `GlobalExceptionHandler` use the `ApiError` envelope: `tim
 
 `@PreAuthorize` denials are handled by Spring Security and return `403`.
 
-Two service-level checks throw JDK exceptions that `GlobalExceptionHandler` does not map, so they surface through Spring's default error handling rather than the `ApiError` envelope: `IllegalStateException("AIRLINE_NOT_APPROVED")` when adding aircraft to a non-approved airline, and `IllegalArgumentException("DUPLICATE_CABIN_CLASS")` for a repeated cabin class.
 
 ---
 

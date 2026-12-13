@@ -446,5 +446,5 @@ management:
         include: health,info
 ```
 
-- The service does not sign or verify JWTs; it trusts the gateway-forwarded headers. (`application.yml` still declares a `jwt.secret` property, which no code reads.)
+- The service does not sign or verify JWTs; it trusts the gateway-forwarded headers.
 - Under Docker Compose, the service shares the single `mysql` container with the other services but uses its own database, `airlinq_location_db`. It registers in Eureka by container hostname (`EUREKA_INSTANCE_HOSTNAME=location-service`, `EUREKA_INSTANCE_PREFERIPADDRESS=false`), and its healthcheck polls `/actuator/health` on port 5004. It is not published to the host; access is through the gateway.

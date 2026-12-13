@@ -201,7 +201,7 @@ Keys are scoped per user (two users can use the same key value) and kept with th
 | `409 SEATS_UNAVAILABLE` | Definitive no; the all-or-nothing hold held **nothing** | `FAILED`, no compensation |
 | timeout / 5xx / connection refused | **Unknown**: the hold may have committed before the response was lost | `FAILED` + compensate with `release(bookingRef)` |
 
-`FeignConfig` parses the downstream `ApiError.code`, so the saga can tell these apart. (flight-service's decoder maps every downstream error to 503; here that would make "seats taken" look like "service down".)
+`FeignConfig` parses the downstream `ApiError.code`, so the saga can tell these apart. A generic decoder that maps every error to 503 would make "seats taken" look like "service down".
 
 ### 7.2 Persist intent, then act ("outbox-lite")
 
@@ -575,7 +575,6 @@ Feign timeouts are 2 s connect / 3 s read per dependency: a slow dependency fail
 | Trade-off | Reasoning |
 |---|---|
 | `/internal/**` trusts the network | Not routed by the gateway; service-to-service auth (mTLS) is a platform concern |
-| A retried outbox row can be overtaken by a later event of the same booking | Only happens after a failed send; consumers key off `eventId`/`eventType`, not arrival order |
 | `SENT` outbox rows are kept | Audit trail; small rows, purge by `created_at` if volume requires |
 | Cancellation refund is all-or-nothing | Fare rules (refundable / change fee) are not modelled in pricing |
 | Idempotency keys kept forever | One row per booking anyway; no TTL table at this scale |
