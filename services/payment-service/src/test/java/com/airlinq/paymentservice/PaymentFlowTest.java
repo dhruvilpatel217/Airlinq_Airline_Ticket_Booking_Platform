@@ -210,15 +210,23 @@ class PaymentFlowTest {
 
     @Test
     void declinedAttemptThenSuccessfulRetryOnTheSameOrder() {
-        OrderResponse order = paymentService.createOrder(order(bookingRef()));
+        String booking = bookingRef();
+        OrderResponse order = paymentService.createOrder(order(booking));
         sendWebhook("""
                 {"event":"payment.failed","payload":{"payment":{"entity":{"id":"pay_fake_declined","order_id":"%s","error_description":"Card declined"}}}}
                 """.formatted(order.getGatewayOrderId()), "evt_" + SEQ.incrementAndGet());
         assertEquals(PaymentStatus.FAILED, payment(order).getStatus());
 
+        OrderResponse retry = paymentService.createOrder(order(booking));
+        assertEquals(order.getPaymentRef(), retry.getPaymentRef());
+        assertEquals(order.getGatewayOrderId(), retry.getGatewayOrderId());
+        verify(gateway, times(1)).createOrder(anyLong(), anyString(), eq(booking));
+
         paymentService.verify(verifyRequest(fakeGateway.simulateCheckout(order.getGatewayOrderId())));
 
         assertEquals(PaymentStatus.CAPTURED, payment(order).getStatus());
+        assertEquals(1, jdbc.queryForObject("SELECT COUNT(*) FROM payments WHERE booking_ref = ?", Integer.class, booking));
+        assertEquals(1, published(booking, "PAYMENT_CAPTURED").size());
     }
 
     @Test

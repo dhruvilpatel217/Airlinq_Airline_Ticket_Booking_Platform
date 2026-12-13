@@ -38,7 +38,7 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
 
     @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Query("""
-            UPDATE Payment p SET p.status = :failed, p.failureReason = :reason, p.openOrderKey = NULL,
+            UPDATE Payment p SET p.status = :failed, p.failureReason = :reason,
                    p.updatedAt = :now, p.version = p.version + 1
              WHERE p.id = :id AND p.status = :created
             """)

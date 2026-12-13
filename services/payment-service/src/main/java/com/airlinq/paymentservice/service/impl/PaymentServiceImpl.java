@@ -65,7 +65,7 @@ public class PaymentServiceImpl implements PaymentService {
     public OrderResponse createOrder(CreateOrderRequest request) {
         Long userId = currentUser.requireId();
         BookingView booking = bookingClient.getBooking(request.getBookingRef());
-        if (!booking.getUserId().equals(userId)) throw new ResourceNotFoundException("BOOKING_NOT_FOUND");
+        if (!userId.equals(booking.getUserId())) throw new ResourceNotFoundException("BOOKING_NOT_FOUND");
         if (!"PAYMENT_PENDING".equals(booking.getStatus())) throw new IllegalStateException("BOOKING_NOT_PAYABLE_" + booking.getStatus());
         Instant now = clock.instant();
         if (booking.getExpiresAt() == null || !booking.getExpiresAt().isAfter(now)) throw new IllegalStateException("BOOKING_PAYMENT_WINDOW_CLOSED");

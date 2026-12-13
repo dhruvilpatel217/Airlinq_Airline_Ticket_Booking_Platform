@@ -540,7 +540,7 @@ Feign timeouts are 2 s connect / 3 s read per dependency: a slow dependency fail
 ./mvnw -pl services/booking-service test
 ```
 
-**24 tests, 0 failures.** Listener containers are not started in tests; the listener method is called directly with JSON strings.
+**25 tests, 0 failures.** Listener containers are not started in tests; the listener method is called directly with JSON strings.
 
 | Test | Proves |
 |---|---|
@@ -563,6 +563,7 @@ Feign timeouts are 2 s connect / 3 s read per dependency: a slow dependency fail
 | `everyTransitionWritesExactlyOneMatchingOutboxEvent` | CONFIRMED / CANCELLED / EXPIRED / FAILED each write exactly one event with fresh fields (paymentRef, reason, ISO time) |
 | `paymentCapturedEventConfirmsBookingOnceEvenWhenDeliveredTwice` | `PAYMENT_CAPTURED` ×2 → CONFIRMED, one `BOOKING_CONFIRMED` |
 | `capturedPaymentForCancelledBookingIsRejectedOnceEvenWhenDeliveredTwice` | ×2 → one `PAYMENT_REJECTED:pay_1` with reason and `refundRequired` |
+| `secondCapturedPaymentForAConfirmedBookingIsRejectedForRefund` | Booking stays on the first payment; the second gets one `PAYMENT_REJECTED` (`ALREADY_CONFIRMED_BY_ANOTHER_PAYMENT`) |
 | `otherPaymentEventsAreIgnoredAndUnknownBookingsAreNotRetried` | Unknown eventType/fields ignored; unknown booking and bad JSON throw non-retryable errors |
 | `relayPublishesPendingEventsKeyedByBookingRefAndMarksThemSent` | Sent to `booking-events` with key = bookingRef, row `SENT` |
 | `brokerFailureReschedulesEventInsteadOfMarkingItSent` | Broker failure → still `PENDING`, attempts+1, later `next_attempt_at`, error recorded |

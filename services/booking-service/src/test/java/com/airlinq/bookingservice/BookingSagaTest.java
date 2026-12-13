@@ -419,6 +419,21 @@ class BookingSagaTest {
     }
 
     @Test
+    void secondCapturedPaymentForAConfirmedBookingIsRejectedForRefund() {
+        String ref = bookingService.create(key(), request()).getBooking().getBookingRef();
+
+        paymentListener.onPaymentEvent(captured(ref, "pay_1", TOTAL));
+        paymentListener.onPaymentEvent(captured(ref, "pay_2", TOTAL));
+        paymentListener.onPaymentEvent(captured(ref, "pay_2", TOTAL));
+
+        assertEquals(List.of("BOOKING_CONFIRMED", "PAYMENT_REJECTED"), types(ref));
+        BookingEvent rejection = events(ref).get(1);
+        assertEquals("PAYMENT_REJECTED:pay_2", rejection.getEventId());
+        assertEquals("ALREADY_CONFIRMED_BY_ANOTHER_PAYMENT", rejection.getReason());
+        assertEquals("pay_1", repository.findWithPassengersByBookingRef(ref).orElseThrow().getPaymentId());
+    }
+
+    @Test
     void otherPaymentEventsAreIgnoredAndUnknownBookingsAreNotRetried() {
         paymentListener.onPaymentEvent("{\"eventType\":\"PAYMENT_REFUNDED\",\"bookingRef\":\"AQNOPE00\",\"paymentRef\":\"pay_1\",\"newField\":1}");
 

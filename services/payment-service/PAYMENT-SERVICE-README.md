@@ -161,7 +161,8 @@ UPDATE payments SET status='CAPTURED', gateway_payment_id=?, open_order_key=NULL
 - The checkout callback and the webhook race to capture. Exactly one UPDATE matches; the other sees the payment already `CAPTURED` with the **same** gateway payment id and treats it as success.
 - `FAILED → CAPTURED` is allowed: on Razorpay a customer can retry on the same order after a declined card.
 - A *different* successful payment on an already captured order is logged as `ORDER_ALREADY_CAPTURED` for reconciliation (it shouldn't happen with one order per booking).
-- **One open order per booking**: `open_order_key` = booking ref while `CREATED`, `NULL` afterwards. A unique key on a nullable column gives "at most one non-null", which MySQL can't express as a partial index. Two concurrent "Pay" clicks: one insert wins; the other returns the winner's order.
+- **One open order per booking**: `open_order_key` = booking ref until the payment is captured, `NULL` afterwards. A unique key on a nullable column gives "at most one non-null", which MySQL can't express as a partial index. Two concurrent "Pay" clicks: one insert wins; the other returns the winner's order.
+- **A declined attempt keeps the order open.** `payment.failed` moves the payment to `FAILED` but leaves `open_order_key` set, so the retry reuses the same Razorpay order. Razorpay accepts only one successful payment per order, so a booking can't be charged twice through two orders (a late success on the first order and a success on a second one). If two captures still reached booking-service, it rejects the second (`ALREADY_CONFIRMED_BY_ANOTHER_PAYMENT`) and it is refunded automatically.
 
 ---
 
@@ -300,7 +301,7 @@ The gateway change for the webhook is one line in `JwtAuthenticationFilter`: exa
 | `booking_ref`, `user_id` | Owner scope |
 | `amount DECIMAL(14,2)`, `amount_minor BIGINT`, `currency` | Copied from booking |
 | `gateway`, `gateway_order_id`, `gateway_payment_id` | Provider ids |
-| `open_order_key` | Booking ref while CREATED, else NULL (§6) |
+| `open_order_key` | Booking ref until captured (also while FAILED), then NULL (§6) |
 | `status`, `booking_outcome`, `failure_reason`, `refund_id` | Lifecycle |
 | `captured_at`, `refunded_at`, `created_at`, `updated_at`, `version` | Audit |
 
@@ -437,7 +438,7 @@ Put the Razorpay values in the git-ignored `.env`; never in `application.yml`.
 | `checkoutCallbackAndWebhookForTheSamePaymentCaptureOnlyOnce` | verify + webhook + redelivered webhook → 1 outbox row, 1 event |
 | `webhookAloneCapturesWhenTheUserClosedTheTab` | Source of truth without the browser |
 | `webhookWithBadSignatureIsRejected` | Forged webhook |
-| `declinedAttemptThenSuccessfulRetryOnTheSameOrder` | FAILED → CAPTURED on the same order |
+| `declinedAttemptThenSuccessfulRetryOnTheSameOrder` | After a decline the retry reuses the same order (one gateway order, one payment row), then FAILED → CAPTURED with one `PAYMENT_CAPTURED` |
 | `brokerDownIsRetriedWithBackoffThenPublished` | Captured despite broker failure; row rescheduled (not DEAD); relay publishes later |
 | `bookingRejectsThePaymentSoItIsRefundedExactlyOnce` | `PAYMENT_REJECTED` → REJECTED, refunded once, one `PAYMENT_REFUNDED` with `refundId`; later refund request is a no-op |
 | `redeliveredPaymentRejectedRefundsOnlyOnce` | Same event twice → one refund, one `PAYMENT_REFUNDED` |
