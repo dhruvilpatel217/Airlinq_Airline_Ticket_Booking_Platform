@@ -10,13 +10,16 @@ spring:
     username: ${DB_USERNAME:root}
     password: ${DB_PASSWORD}
 
-jpa:
-  hibernate:
-    ddl-auto: update
-  show-sql: true
-  properties:
+  # Must be under "spring:" (it was at the top level, so Spring ignored it and never created
+  # the schema; it only worked locally because the table already existed).
+  jpa:
     hibernate:
-      format_sql: true
+      ddl-auto: update
+    show-sql: false
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: true
 
 jwt:
   secret: ${JWT_SECRET_KEY}
